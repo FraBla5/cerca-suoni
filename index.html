@@ -29,7 +29,8 @@ ol{padding-left:22px;margin:6px 0}li{margin:4px 0}
 .interruttore{display:flex;gap:10px;align-items:center;margin-top:8px;min-height:44px;cursor:pointer}
 .interruttore input{width:24px;height:24px;min-height:0;padding:0;accent-color:var(--acc)}
 .card.allerta{outline:3px solid var(--acc);background:#3a2e08}
-li.insetto{background:var(--acc);color:#111;border-radius:6px;padding:2px 6px;font-weight:800}
+#soglia{width:100%;padding:0;border:0;background:none;accent-color:var(--acc)}
+#insettiOra{font-weight:600}#insettiOra.insetto,li.insetto{background:var(--acc);color:#111;border-radius:6px;padding:2px 6px;font-weight:800}
 </style>
 </head>
 <body>
@@ -72,7 +73,13 @@ li.insetto{background:var(--acc);color:#111;border-radius:6px;padding:2px 6px;fo
   <h2 style="margin-top:0">Che suono è?</h2>
   <ol id="classi"><li class="dim">In attesa…</li></ol>
   <p class="dim">Riconoscimento con YAMNet (nomi in inglese, es. "Bee, wasp, etc.", "Drip", "Creak").</p>
-  <label class="interruttore"><input type="checkbox" id="avvisoInsetti" checked> Avviso api/insetti: vibra sopra il 30%</label>
+  <label class="interruttore"><input type="checkbox" id="avvisoInsetti" checked> Avviso api/insetti (vibrazione)</label>
+  <p id="insettiOra" style="margin:4px 0">Insetti nell'ultimo secondo: --</p>
+  <label for="soglia" class="dim">Soglia avviso: <b id="sogliaVal">15%</b></label>
+  <input type="range" id="soglia" min="5" max="50" step="1" value="15">
+  <p class="dim">Considera: Bee/wasp, Insect, Buzz, Fly, Mosquito, Cricket.</p>
+  <button id="provaVibrazione">Prova vibrazione</button>
+  <p class="dim" id="esitoVibrazione"></p>
 </div>
 
 <div class="card">
@@ -94,7 +101,7 @@ li.insetto{background:var(--acc);color:#111;border-radius:6px;padding:2px 6px;fo
 const $ = id => document.getElementById(id);
 let ctx, an, fbuf, bbuf, livello = null, massimo = -Infinity, punti = [], classificatore = null;
 let misura = null; // misura in corso: { inizio, campioni[], nome, banda }
-const DURATA_MISURA = 3000, CHIAVE_PUNTI = 'cercaSuoni.punti', CHIAVE_AVVISO = 'cercaSuoni.avvisoInsetti';
+const DURATA_MISURA = 3000, CHIAVE_PUNTI = 'cercaSuoni.punti', CHIAVE_AVVISO = 'cercaSuoni.avvisoInsetti', CHIAVE_SOGLIA = 'cercaSuoni.sogliaInsetti';
 
 $('preset').onchange = () => { const [a,b] = $('preset').value.split(','); $('fmin').value = a; $('fmax').value = b; massimo = -Infinity; };
 $('azzera').onclick = () => { massimo = -Infinity; };
@@ -150,7 +157,7 @@ async function avviaClassificatore(src) {
     // URL esplicito (non quello "nudo" del pacchetto) perché il service worker lo tiene in cache offline
     const { AudioClassifier, FilesetResolver } = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-audio@0.10.14/audio_bundle.mjs');
     const files = await FilesetResolver.forAudioTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-audio@0.10.14/wasm');
-    classificatore = await AudioClassifier.createFromOptions(files, { baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/audio_classifier/yamnet/float32/1/yamnet.tflite' }, maxResults: 5 });
+    classificatore = await AudioClassifier.createFromOptions(files, { baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/audio_classifier/yamnet/float32/1/yamnet.tflite' }, maxResults: -1 });
     const buf = new Float32Array(ctx.sampleRate); let pos = 0; // 1 secondo di audio
     const proc = ctx.createScriptProcessor(4096, 1, 1), muto = ctx.createGain(); muto.gain.value = 0;
     src.connect(proc); proc.connect(muto); muto.connect(ctx.destination);
@@ -163,25 +170,40 @@ async function avviaClassificatore(src) {
 }
 
 // --- Avviso api/insetti ---
-const INSETTI = ['Bee, wasp, etc.', 'Insect'], SOGLIA_INSETTI = 0.3;
+const INSETTI = ['Bee, wasp, etc.', 'Insect', 'Buzz', 'Fly, housefly', 'Mosquito', 'Cricket'];
+const SOGLIA_PREDEFINITA = 15; // percentuale
 let ultimaVibrazione = 0;
 $('avvisoInsetti').checked = localStorage.getItem(CHIAVE_AVVISO) !== 'no';
 $('avvisoInsetti').onchange = () => {
   localStorage.setItem(CHIAVE_AVVISO, $('avvisoInsetti').checked ? 'si' : 'no');
-  if (!$('avvisoInsetti').checked) $('cardClassi').classList.remove('allerta');
+  if (!$('avvisoInsetti').checked) { $('cardClassi').classList.remove('allerta'); $('insettiOra').classList.remove('insetto'); }
 };
 
+const salvata = +localStorage.getItem(CHIAVE_SOGLIA);
+$('soglia').value = salvata >= 5 && salvata <= 50 ? salvata : SOGLIA_PREDEFINITA;
+const mostraSoglia = () => { $('sogliaVal').textContent = $('soglia').value + '%'; };
+mostraSoglia();
+$('soglia').oninput = () => { mostraSoglia(); localStorage.setItem(CHIAVE_SOGLIA, $('soglia').value); };
+
 function mostra(r) {
-  const cats = (r?.[0]?.classifications?.[0]?.categories || []).slice(0, 5);
-  const avviso = $('avvisoInsetti').checked;
-  const insetto = c => avviso && INSETTI.includes(c.categoryName) && c.score > SOGLIA_INSETTI;
+  // Il classificatore restituisce tutte le 521 classi: le prime 5 per l'elenco, gli insetti cercati ovunque
+  const tutte = [...(r?.[0]?.classifications?.[0]?.categories || [])].sort((a, b) => b.score - a.score);
+  const cats = tutte.slice(0, 5);
+  const avviso = $('avvisoInsetti').checked, soglia = $('soglia').value / 100;
+  const insetto = c => avviso && INSETTI.includes(c.categoryName) && c.score >= soglia;
   $('classi').replaceChildren(...cats.map((c, i) => {
     const li = document.createElement('li');
     li.textContent = `${c.categoryName} — ${(c.score * 100).toFixed(0)}%`;
     li.className = insetto(c) ? 'insetto' : i ? '' : 'top';
     return li;
   }));
-  const trovato = cats.some(insetto);
+  // Insetto più probabile dell'ultimo secondo, anche se sotto soglia
+  const piuAlto = tutte.find(c => INSETTI.includes(c.categoryName));
+  $('insettiOra').textContent = piuAlto
+    ? `Insetti nell'ultimo secondo: ${(piuAlto.score * 100).toFixed(0)}% (${piuAlto.categoryName})`
+    : "Insetti nell'ultimo secondo: 0%";
+  const trovato = !!piuAlto && insetto(piuAlto);
+  $('insettiOra').classList.toggle('insetto', trovato);
   $('cardClassi').classList.toggle('allerta', trovato);
   // Al massimo una vibrazione ogni 4 secondi, per non vibrare di continuo
   if (trovato && Date.now() - ultimaVibrazione > 4000 && navigator.vibrate) {
@@ -189,6 +211,17 @@ function mostra(r) {
     navigator.vibrate([200, 100, 200]);
   }
 }
+
+$('provaVibrazione').onclick = () => {
+  if (typeof navigator.vibrate !== 'function') {
+    $('esitoVibrazione').textContent = 'Vibrazione non disponibile in questo browser o dispositivo.';
+    return;
+  }
+  const ok = navigator.vibrate([300, 100, 300]);
+  $('esitoVibrazione').textContent = ok
+    ? 'Vibrazione inviata. Se non senti nulla, controlla che il telefono non sia in modalità silenziosa senza vibrazione.'
+    : 'Il browser ha rifiutato la vibrazione.';
+};
 
 // --- Punti misurati: media di 3 secondi, salvati in localStorage ---
 try { punti = JSON.parse(localStorage.getItem(CHIAVE_PUNTI)) || []; } catch { punti = []; }
