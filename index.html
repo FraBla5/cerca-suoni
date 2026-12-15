@@ -30,6 +30,11 @@ ol{padding-left:22px;margin:6px 0}li{margin:4px 0}
 .interruttore input{width:24px;height:24px;min-height:0;padding:0;accent-color:var(--acc)}
 .card.allerta{outline:3px solid var(--acc);background:#3a2e08}
 #soglia{width:100%;padding:0;border:0;background:none;accent-color:var(--acc)}
+#lampo{position:fixed;inset:0;z-index:100;display:none;align-items:center;justify-content:center;padding:24px;
+  background:#ffd400;color:#111;font-size:clamp(32px,9vw,64px);font-weight:900;line-height:1.15;text-align:center;
+  pointer-events:none;overflow-wrap:anywhere}
+#lampo.attivo{display:flex;animation:lampeggia 1s linear forwards}
+@keyframes lampeggia{0%,40%{opacity:1}20%,60%{opacity:.35}80%{opacity:1}100%{opacity:0}}
 #insettiOra{font-weight:600}#insettiOra.insetto,li.insetto{background:var(--acc);color:#111;border-radius:6px;padding:2px 6px;font-weight:800}
 </style>
 </head>
@@ -38,6 +43,8 @@ ol{padding-left:22px;margin:6px 0}li{margin:4px 0}
 <p class="dim" id="stato">Premi Avvia e consenti l'uso del microfono.</p>
 <button id="avvia">Avvia</button>
 <button id="installa" hidden>Installa l'app</button>
+<label class="interruttore"><input type="checkbox" id="avvisoSonoro"> Avviso sonoro (bip a 4 kHz)</label>
+<div id="lampo" role="alert" aria-live="assertive"></div>
 <p class="dim" id="schermo"></p>
 <p class="dim" id="offline"></p>
 
@@ -101,7 +108,7 @@ ol{padding-left:22px;margin:6px 0}li{margin:4px 0}
 const $ = id => document.getElementById(id);
 let ctx, an, fbuf, bbuf, livello = null, massimo = -Infinity, punti = [], classificatore = null;
 let misura = null; // misura in corso: { inizio, campioni[], nome, banda }
-const DURATA_MISURA = 3000, CHIAVE_PUNTI = 'cercaSuoni.punti', CHIAVE_AVVISO = 'cercaSuoni.avvisoInsetti', CHIAVE_SOGLIA = 'cercaSuoni.sogliaInsetti';
+const DURATA_MISURA = 3000, CHIAVE_PUNTI = 'cercaSuoni.punti', CHIAVE_AVVISO = 'cercaSuoni.avvisoInsetti', CHIAVE_SOGLIA = 'cercaSuoni.sogliaInsetti', CHIAVE_SONORO = 'cercaSuoni.avvisoSonoro';
 
 $('preset').onchange = () => { const [a,b] = $('preset').value.split(','); $('fmin').value = a; $('fmax').value = b; massimo = -Infinity; };
 $('azzera').onclick = () => { massimo = -Infinity; };
@@ -138,7 +145,8 @@ function disegna() {
   if (livello > massimo) massimo = livello;
   $('db').textContent = livello.toFixed(1); $('max').textContent = massimo.toFixed(1);
   $('riemp').style.width = Math.max(0, Math.min(100, (livello - 20) * 1.25)) + '%';
-  if (misura) avanzaMisura(v);
+  const valido = campioneValido();
+  if (misura) avanzaMisura(v, valido);
   // spettrogramma che scorre
   if (cv.width !== cv.clientWidth) { cv.width = cv.clientWidth; cv.height = cv.clientHeight; }
   g.drawImage(cv, -2, 0);
@@ -189,8 +197,8 @@ function mostra(r) {
   // Il classificatore restituisce tutte le 521 classi: le prime 5 per l'elenco, gli insetti cercati ovunque
   const tutte = [...(r?.[0]?.classifications?.[0]?.categories || [])].sort((a, b) => b.score - a.score);
   const cats = tutte.slice(0, 5);
-  const avviso = $('avvisoInsetti').checked, soglia = $('soglia').value / 100;
-  const insetto = c => avviso && INSETTI.includes(c.categoryName) && c.score >= soglia;
+  const avvisoInsetti = $('avvisoInsetti').checked, soglia = $('soglia').value / 100;
+  const insetto = c => avvisoInsetti &&INSETTI.includes(c.categoryName) && c.score >= soglia;
   $('classi').replaceChildren(...cats.map((c, i) => {
     const li = document.createElement('li');
     li.textContent = `${c.categoryName} — ${(c.score * 100).toFixed(0)}%`;
@@ -205,11 +213,53 @@ function mostra(r) {
   const trovato = !!piuAlto && insetto(piuAlto);
   $('insettiOra').classList.toggle('insetto', trovato);
   $('cardClassi').classList.toggle('allerta', trovato);
-  // Al massimo una vibrazione ogni 4 secondi, per non vibrare di continuo
-  if (trovato && Date.now() - ultimaVibrazione > 4000 && navigator.vibrate) {
+  // Al massimo un avviso ogni 4 secondi, per non lampeggiare e vibrare di continuo
+  if (trovato && Date.now() - ultimaVibrazione > 4000) {
     ultimaVibrazione = Date.now();
-    navigator.vibrate([200, 100, 200]);
+    avviso(`Insetti!\n${(piuAlto.score * 100).toFixed(0)}% ${piuAlto.categoryName}`, [200, 100, 200]);
   }
+}
+
+// --- Avviso: lampeggio giallo a schermo intero, vibrazione e (se attivo) bip ---
+const BIP_MS = 150, PAUSA_DOPO_BIP_MS = 500;
+let misureSospeseFino = 0; // fino a questo istante (performance.now) i campioni non entrano nei punti
+// L'analizzatore smussa ogni lettura con la precedente: se i fotogrammi arrivano radi, la prima
+// lettura dopo la pausa contiene ancora parte del bip. Per questo scartiamo anche alcuni fotogrammi dopo.
+const FOTOGRAMMI_DOPO_BIP = 10;
+let fotogrammiDaScartare = 0;
+function campioneValido() { // chiamata una volta per fotogramma
+  if (performance.now() < misureSospeseFino) return false;
+  if (fotogrammiDaScartare > 0) { fotogrammiDaScartare--; return false; }
+  return true;
+}
+$('avvisoSonoro').checked = localStorage.getItem(CHIAVE_SONORO) === 'si';
+$('avvisoSonoro').onchange = () => localStorage.setItem(CHIAVE_SONORO, $('avvisoSonoro').checked ? 'si' : 'no');
+
+function avviso(testo, vibrazione) {
+  const l = $('lampo');
+  l.textContent = testo; l.style.whiteSpace = 'pre-line';
+  l.classList.remove('attivo'); void l.offsetWidth; // riavvia l'animazione se era già in corso
+  l.classList.add('attivo');
+  clearTimeout(avviso.timer);
+  avviso.timer = setTimeout(() => l.classList.remove('attivo'), 1000);
+  if (vibrazione && navigator.vibrate) navigator.vibrate(vibrazione);
+  if ($('avvisoSonoro').checked) bip();
+}
+
+// Bip breve e acuto. Il microfono lo sente (i filtri antieco sono spenti):
+// per questo durante il bip e per mezzo secondo dopo le misure dei punti sono sospese.
+function bip() {
+  if (!ctx) return;
+  const t = ctx.currentTime, o = ctx.createOscillator(), g = ctx.createGain();
+  o.frequency.value = 4000;
+  g.gain.setValueAtTime(0, t);
+  g.gain.linearRampToValueAtTime(0.25, t + 0.005);
+  g.gain.setValueAtTime(0.25, t + BIP_MS / 1000 - 0.01);
+  g.gain.linearRampToValueAtTime(0, t + BIP_MS / 1000);
+  o.connect(g); g.connect(ctx.destination);
+  o.start(t); o.stop(t + BIP_MS / 1000 + 0.01);
+  misureSospeseFino = Math.max(misureSospeseFino, performance.now() + BIP_MS + PAUSA_DOPO_BIP_MS);
+  fotogrammiDaScartare = FOTOGRAMMI_DOPO_BIP;
 }
 
 $('provaVibrazione').onclick = () => {
@@ -231,7 +281,7 @@ $('salva').onclick = () => {
   if (livello === null) { $('stato').textContent = 'Premi prima Avvia: serve il microfono per misurare.'; return; }
   if (misura) return;
   misura = {
-    inizio: performance.now(), campioni: [],
+    inizio: performance.now(), campioni: [], scartati: 0,
     nome: $('nome').value.trim() || 'Punto ' + (punti.length + 1),
     banda: `${$('fmin').value}–${$('fmax').value} Hz`,
   };
@@ -240,11 +290,13 @@ $('salva').onclick = () => {
 };
 
 // Chiamata a ogni fotogramma durante la misura, con il livello istantaneo (non smussato)
-function avanzaMisura(v) {
-  misura.campioni.push(v);
-  const passato = performance.now() - misura.inizio;
-  if (passato < DURATA_MISURA) {
-    $('salva').textContent = 'Fermo… ' + Math.ceil((DURATA_MISURA - passato) / 1000);
+function avanzaMisura(v, valido) {
+  const ora = performance.now();
+  if (valido) misura.campioni.push(v); else misura.scartati++;
+  const passato = ora - misura.inizio;
+  // Se un bip ha coperto tutta la misura, continuiamo finché c'è almeno un campione valido
+  if (passato < DURATA_MISURA || !misura.campioni.length) {
+    $('salva').textContent = 'Fermo… ' + Math.max(1, Math.ceil((DURATA_MISURA - passato) / 1000));
     return;
   }
   // Media in potenza (non in dB), poi riconvertita in dB
@@ -255,6 +307,8 @@ function avanzaMisura(v) {
   $('nome').value = '';
   $('salva').disabled = false; $('salva').textContent = 'Salva punto';
   mostraPunti();
+  const p = punti[punti.length - 1];
+  avviso(`Punto salvato\n${p.n}\n${p.v.toFixed(1)} dB`, [100]);
 }
 
 function puntiOrdinati() { return [...punti].sort((a, b) => b.v - a.v); }
