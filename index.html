@@ -39,6 +39,9 @@ ol{padding-left:22px;margin:6px 0}li{margin:4px 0}
 @keyframes lampeggia{0%,40%{opacity:1}20%,60%{opacity:.35}80%{opacity:1}100%{opacity:0}}
 @keyframes tieni{0%{opacity:1}5%{opacity:.35}10%,90%{opacity:1}100%{opacity:0}}
 #punti li{cursor:pointer}#punti li .auto{color:var(--dim);font-size:13px;font-weight:400}
+#eventiSoglia{width:100%;padding:0;border:0;background:none;accent-color:var(--acc)}
+#eventiSpia{color:#33424c;font-size:28px;transition:color .3s}#eventiSpia.on{color:var(--acc);transition:none}
+#punti li .tipo{color:var(--dim);font-size:13px;font-weight:400}
 #autoSoglia{width:100%;padding:0;border:0;background:none;accent-color:var(--acc)}
 #categoriaOra{font-weight:600}#categoriaOra.rilevato,li.rilevato{background:var(--acc);color:#111;border-radius:6px;padding:2px 6px;font-weight:800}
 </style>
@@ -60,8 +63,8 @@ ol{padding-left:22px;margin:6px 0}li{margin:4px 0}
     <option value="300,4000" data-categoria="cane">Cane (abbaio) (300–4000 Hz)</option>
     <option value="400,3000" data-categoria="gatto">Gatto (miagolio) (400–3000 Hz)</option>
     <option value="50,300">Motori, pompe, vibrazioni (50–300 Hz)</option>
-    <option value="1000,4000">Gocciolamento, acqua (1–4 kHz)</option>
-    <option value="2000,8000">Scricchiolii, crepe (2–8 kHz)</option>
+    <option value="1000,4000" data-eventi="si">Gocciolamento, acqua (1–4 kHz)</option>
+    <option value="2000,8000" data-eventi="si">Ticchettii e scricchiolii (tarli, legno) (2–8 kHz)</option>
     <option value="20,20000">Tutto lo spettro</option>
   </select>
   <div class="riga" style="margin-top:8px">
@@ -81,6 +84,22 @@ ol{padding-left:22px;margin:6px 0}li{margin:4px 0}
   </div>
   <canvas id="spettro"></canvas>
   <p class="dim">Spettrogramma 0–8 kHz: in basso i suoni gravi, in alto gli acuti.</p>
+</div>
+
+<div class="card" id="cardEventi">
+  <label class="interruttore"><input type="checkbox" id="eventi"> Modalità eventi (suoni intermittenti: gocce, ticchettii)</label>
+  <div id="pannelloEventi" hidden>
+    <label for="eventiSoglia" class="dim">Un evento è un picco sopra il fondo di almeno: <b id="eventiSogliaVal">6 dB</b></label>
+    <input type="range" id="eventiSoglia" min="3" max="20" step="1" value="6">
+    <div class="riga" style="margin-top:6px;align-items:baseline">
+      <span id="eventiMin" style="font-size:44px;font-weight:800;line-height:1">--</span>
+      <span class="dim">eventi al minuto</span>
+      <span id="eventiSpia" aria-hidden="true">●</span>
+    </div>
+    <p>Intensità media dei picchi: <b id="eventiPicco">--</b></p>
+    <p class="dim" id="eventiFondo">Fondo (mediana dell'ultimo minuto): --</p>
+    <p class="dim">Gli eventi si contano su ogni blocco audio di circa 20 ms, anche se lo schermo rallenta. "Salva punto" ascolta 20 secondi.</p>
+  </div>
 </div>
 
 <div class="card" id="cardClassi">
@@ -112,7 +131,7 @@ ol{padding-left:22px;margin:6px 0}li{margin:4px 0}
   <input type="range" id="autoSoglia" min="0.5" max="5" step="0.5" value="1.5">
   <p class="dim" id="autoStato">Muovi il telefono: ogni volta che il suono è più forte di tutti i punti precedenti, salva un punto con la lettera successiva (A, B, C…).</p>
   <ol id="punti"></ol>
-  <p class="dim">Tocca un punto per rinominarlo. Il salvataggio manuale è la media di 3 secondi: tieni il telefono fermo. Il punto più alto è la zona più vicina alla sorgente.</p>
+  <p class="dim">Tocca un punto per rinominarlo. Il salvataggio manuale è la media di 3 secondi (20 secondi di ascolto in modalità eventi): tieni il telefono fermo. Il punto più alto è la zona più vicina alla sorgente; i punti a eventi sono confrontati tra loro.</p>
   <div class="riga" style="margin-top:8px">
     <button id="copia">Copia risultati</button>
     <button id="nuova">Nuova ricerca</button>
@@ -124,7 +143,7 @@ ol{padding-left:22px;margin:6px 0}li{margin:4px 0}
 const $ = id => document.getElementById(id);
 let ctx, an, fbuf, bbuf, livello = null, massimo = -Infinity, punti = [], classificatore = null;
 let misura = null; // misura in corso: { inizio, campioni[], nome, banda }
-const DURATA_MISURA = 3000, CHIAVE_PUNTI = 'cercaSuoni.punti', CHIAVE_AVVISO = 'cercaSuoni.avvisoInsetti', CHIAVE_SOGLIA = 'cercaSuoni.sogliaInsetti', CHIAVE_SONORO = 'cercaSuoni.avvisoSonoro', CHIAVE_LETTERA = 'cercaSuoni.prossimaLettera', CHIAVE_AUTO_SOGLIA = 'cercaSuoni.autoSoglia', CHIAVE_CATEGORIA = 'cercaSuoni.categoria';
+const DURATA_MISURA = 3000, CHIAVE_PUNTI = 'cercaSuoni.punti', CHIAVE_AVVISO = 'cercaSuoni.avvisoInsetti', CHIAVE_SOGLIA = 'cercaSuoni.sogliaInsetti', CHIAVE_SONORO = 'cercaSuoni.avvisoSonoro', CHIAVE_LETTERA = 'cercaSuoni.prossimaLettera', CHIAVE_AUTO_SOGLIA = 'cercaSuoni.autoSoglia', CHIAVE_CATEGORIA = 'cercaSuoni.categoria', CHIAVE_EVENTI_SOGLIA = 'cercaSuoni.eventiSoglia';
 // (le chiavi "avvisoInsetti" e "sogliaInsetti" mantengono il vecchio nome per non perdere le impostazioni salvate)
 
 $('preset').onchange = () => {
@@ -132,8 +151,11 @@ $('preset').onchange = () => {
   // I preset di animali/insetti selezionano anche la categoria dell'avviso corrispondente
   const cat = $('preset').selectedOptions[0].dataset.categoria;
   if (cat) { $('categoria').value = cat; cambiaCategoria(); }
+  // Gocciolamento e ticchettii sono suoni intermittenti: si attiva la modalità eventi
+  if ($('preset').selectedOptions[0].dataset.eventi) { $('eventi').checked = true; cambiaModoEventi(); }
+  bandaCambiata();
 };
-$('fmin').oninput = $('fmax').oninput = () => svuotaFinestraAuto();
+$('fmin').oninput = $('fmax').oninput = () => { svuotaFinestraAuto(); bandaCambiata(); };
 $('azzera').onclick = () => { massimo = -Infinity; };
 
 $('avvia').onclick = async () => {
@@ -148,6 +170,7 @@ $('avvia').onclick = async () => {
     fbuf = new Float32Array(an.frequencyBinCount); bbuf = new Uint8Array(an.frequencyBinCount);
     $('avvia').textContent = 'In ascolto'; $('stato').textContent = 'Microfono attivo. Muovi lentamente il telefono.';
     tieniSchermoAcceso();
+    creaRilevatoreEventi(src);
     if ($('auto').checked) avviaAuto();
     disegna();
     avviaClassificatore(src);
@@ -337,7 +360,8 @@ mostraPunti();
 
 $('salva').onclick = () => {
   if (livello === null) { $('stato').textContent = 'Premi prima Avvia: serve il microfono per misurare.'; return; }
-  if (misura) return;
+  if (misura || ev.misura) return;
+  if ($('eventi').checked) { avviaMisuraEventi(); return; }
   misura = {
     inizio: performance.now(), campioni: [], scartati: 0,
     nome: $('nome').value.trim() || 'Punto ' + (punti.length + 1),
@@ -369,15 +393,29 @@ function avanzaMisura(v, valido) {
   avviso(`Punto salvato\n${p.n}\n${p.v.toFixed(1)} dB`, [100]);
 }
 
-function puntiOrdinati() { return [...punti].sort((a, b) => b.v - a.v); }
+// Punti di livello e punti a eventi misurano cose diverse: si ordinano e confrontano separatamente
+// (funzioni e non costanti: mostraPunti() le usa già al caricamento, prima di questa riga)
+function eEventi(p) { return p.modo === 'eventi'; }
+function valore(p) { return typeof p.v === 'number' ? p.v : -Infinity; } // un punto a eventi senza eventi non ha picco
+function puntiOrdinati() {
+  return [...punti].sort((a, b) => (eEventi(a) - eEventi(b)) || (valore(b) - valore(a)) || ((b.eventiMin || 0) - (a.eventiMin || 0)));
+}
+function migliore(eventi) {
+  const vals = punti.filter(p => eEventi(p) === eventi).map(valore).filter(isFinite);
+  return vals.length ? Math.max(...vals) : null;
+}
+function testoPunto(p) {
+  if (!eEventi(p)) return `${p.n} — ${p.v.toFixed(1)} dB`;
+  return `${p.n} — ${p.eventiMin.toFixed(1)} eventi/min` + (typeof p.v === 'number' ? `, picchi ${p.v.toFixed(1)} dB` : '');
+}
 
 function mostraPunti() {
-  const best = Math.max(...punti.map(p => p.v));
+  const best = migliore(false), bestEventi = migliore(true);
   $('punti').replaceChildren(...puntiOrdinati().map(p => {
     const li = document.createElement('li');
-    li.textContent = `${p.n} — ${p.v.toFixed(1)} dB`;
-    if (p.auto) { const s = document.createElement('span'); s.className = 'auto'; s.textContent = ' (auto)'; li.append(s); }
-    if (p.v === best) li.className = 'top';
+    li.textContent = testoPunto(p);
+    if (p.auto || eEventi(p)) { const s = document.createElement('span'); s.className = 'tipo'; s.textContent = p.auto ? ' (auto)' : ' (eventi)'; li.append(s); }
+    if (valore(p) === (eEventi(p) ? bestEventi : best)) li.className = 'top';
     li.tabIndex = 0; li.title = 'Tocca per rinominare';
     li.onclick = () => rinomina(p);
     li.onkeydown = e => { if (e.key === 'Enter') rinomina(p); };
@@ -450,11 +488,11 @@ function aggiornaAuto(v, valido) {
   // Finestra coperta in gran parte da bip o vibrazione: non è affidabile, si aspetta
   if (validi.length < 5 || validi.length < auto.finestra.length / 2) { $('autoStato').textContent = 'Modalità automatica: pausa durante l\'avviso…'; return; }
   const media = 10 * Math.log10(validi.reduce((s, c) => s + c.p, 0) / validi.length);
-  const best = punti.length ? Math.max(...punti.map(p => p.v)) : -Infinity;
+  const best = migliore(false) ?? -Infinity; // solo i punti di livello, non quelli a eventi
   const soglia = +$('autoSoglia').value;
   $('autoStato').textContent = `Media 1,5 s: ${media.toFixed(1)} dB · ` +
-    (punti.length ? `prossimo punto da ${(best + soglia).toFixed(1)} dB` : 'il primo punto si salva subito');
-  if (misura) return; // un salvataggio manuale è in corso
+    (isFinite(best) ? `prossimo punto da ${(best + soglia).toFixed(1)} dB` : 'il primo punto si salva subito');
+  if (misura || ev.misura) return; // un salvataggio manuale è in corso
   if (media >= best + soglia) salvaAuto(media);
 }
 
@@ -470,7 +508,7 @@ function salvaAuto(media) {
 $('copia').onclick = async () => {
   if (!punti.length) { $('copia').textContent = 'Nessun punto da copiare'; setTimeout(() => $('copia').textContent = 'Copia risultati', 2000); return; }
   const righe = puntiOrdinati().map((p, i) =>
-    `${i + 1}. ${p.n} — ${p.v.toFixed(1)} dB (banda ${p.banda || '?'}, ${p.t ? new Date(p.t).toLocaleString('it-IT') : ''})`);
+    `${i + 1}. ${testoPunto(p)}${eEventi(p) ? ` (fondo ${p.fondo.toFixed(1)} dB)` : ''} (banda ${p.banda || '?'}, ${p.t ? new Date(p.t).toLocaleString('it-IT') : ''})`);
   const testo = `Cerca Suoni — risultati del ${new Date().toLocaleString('it-IT')}\n` +
     `Il punto più alto è il più vicino alla sorgente.\n\n${righe.join('\n')}`;
   try {
@@ -482,6 +520,143 @@ $('copia').onclick = async () => {
   }
   $('copia').textContent = 'Copiato ✓'; setTimeout(() => $('copia').textContent = 'Copia risultati', 2000);
 };
+
+// --- Modalità eventi: suoni intermittenti (gocce, ticchettii di tarli, scricchiolii) ---
+// Catena dedicata: microfono → passa-alto ×2 → passa-basso ×2 (la banda scelta) → processore.
+// Il processore riceve OGNI blocco audio (~21 ms), quindi i picchi brevi non si perdono anche se
+// lo schermo rallenta (il livello principale invece si legge una volta per fotogramma).
+const BLOCCO = 1024, FONDO_S = 60, MIN_FONDO_S = 3, MISURA_EVENTI_S = 20, MIN_STIMA_S = 10;
+// Tarato perché un suono continuo nella banda dia circa lo stesso valore del livello principale (FFT +100):
+// con un tono a 2 kHz il valore grezzo (energia filtrata +100) risultava 12,5 dB più alto.
+const OFFSET_EVENTI = 87.5;
+const ev = {
+  filtri: [], storia: [], fondo: null, ultimoFondo: 0,
+  eventi: [], inEvento: false, picco: -Infinity,
+  t: 0,        // tempo audio elaborato, in secondi
+  tValido: 0,  // tempo valido (senza bip/vibrazioni) dall'ultimo azzeramento
+  tAttivo: 0,  // tempo valido in cui il rilevamento era attivo (fondo pronto): denominatore degli eventi/min
+  misura: null,
+};
+
+function creaRilevatoreEventi(src) {
+  const f = (type) => { const b = ctx.createBiquadFilter(); b.type = type; b.Q.value = Math.SQRT1_2; return b; };
+  ev.filtri = [f('highpass'), f('highpass'), f('lowpass'), f('lowpass')];
+  const proc = ctx.createScriptProcessor(BLOCCO, 1, 1), muto = ctx.createGain(); muto.gain.value = 0;
+  let nodo = src; for (const b of ev.filtri) { nodo.connect(b); nodo = b; }
+  nodo.connect(proc); proc.connect(muto); muto.connect(ctx.destination);
+  proc.onaudioprocess = e => bloccoEventi(e.inputBuffer.getChannelData(0), e.inputBuffer.duration);
+  aggiornaFiltri();
+  setInterval(aggiornaPannelloEventi, 500); // indipendente dai fotogrammi
+}
+
+function aggiornaFiltri() {
+  if (!ctx || !ev.filtri.length) return;
+  const nyq = ctx.sampleRate / 2;
+  const lo = Math.min(Math.max(10, +$('fmin').value || 10), nyq - 200);
+  const hi = Math.max(lo + 10, Math.min(+$('fmax').value || nyq, nyq - 100));
+  ev.filtri[0].frequency.value = ev.filtri[1].frequency.value = lo;
+  ev.filtri[2].frequency.value = ev.filtri[3].frequency.value = hi;
+}
+
+// Cambiando banda cambiano i livelli: si ricomincia a stimare fondo ed eventi
+function bandaCambiata() {
+  aggiornaFiltri();
+  Object.assign(ev, { storia: [], fondo: null, eventi: [], inEvento: false, tValido: 0, tAttivo: 0 });
+  if (ev.misura) Object.assign(ev.misura, { tValido: 0, eventi: [] });
+}
+
+function mediana(arr) {
+  const s = arr.map(c => c.L).sort((a, b) => a - b), m = s.length >> 1;
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+}
+const mediaPotenza = dbs => 10 * Math.log10(dbs.reduce((s, x) => s + 10 ** (x / 10), 0) / dbs.length);
+
+function bloccoEventi(d, durata) {
+  let s = 0; for (let i = 0; i < d.length; i++) s += d[i] * d[i];
+  const L = 10 * Math.log10(s / d.length + 1e-12) + OFFSET_EVENTI;
+  ev.t += durata;
+  // Bip e vibrazioni li sente anche il microfono: quei blocchi non contano (e un evento aperto si scarta)
+  if (performance.now() < misureSospeseFino) { ev.inEvento = false; return; }
+  ev.tValido += durata;
+  ev.storia.push({ t: ev.t, L });
+  while (ev.storia[0].t < ev.t - FONDO_S) ev.storia.shift();
+  if (ev.t - ev.ultimoFondo >= 0.5) { ev.fondo = mediana(ev.storia); ev.ultimoFondo = ev.t; }
+  if (ev.storia.length * durata < MIN_FONDO_S) return; // fondo non ancora affidabile
+  ev.tAttivo += durata;
+  if (ev.misura) ev.misura.tValido += durata;
+
+  const soglia = +$('eventiSoglia').value;
+  if (!ev.inEvento) {
+    if (L >= ev.fondo + soglia) { ev.inEvento = true; ev.picco = L; }
+  } else {
+    ev.picco = Math.max(ev.picco, L);
+    // Isteresi: l'evento finisce quando scende sotto metà soglia, così un picco non conta due volte
+    if (L < ev.fondo + soglia / 2) { ev.inEvento = false; registraEvento(ev.picco); }
+  }
+  if (ev.misura && ev.misura.tValido >= MISURA_EVENTI_S) concludiMisuraEventi();
+}
+
+function registraEvento(picco) {
+  const e = { t: ev.t, picco, sopra: picco - ev.fondo };
+  ev.eventi.push(e);
+  while (ev.eventi.length && ev.eventi[0].t < ev.t - FONDO_S) ev.eventi.shift();
+  if (ev.misura) ev.misura.eventi.push(e);
+  $('eventiSpia').classList.add('on'); setTimeout(() => $('eventiSpia').classList.remove('on'), 120);
+}
+
+function aggiornaPannelloEventi() {
+  if (ev.misura) $('salva').textContent = 'Ascolto… ' + Math.max(1, Math.ceil(MISURA_EVENTI_S - ev.misura.tValido)) + ' s';
+  if (!$('eventi').checked) return;
+  if (ev.fondo === null || ev.storia.length * (BLOCCO / ctx.sampleRate) < MIN_FONDO_S) {
+    $('eventiFondo').textContent = 'Fondo (mediana dell\'ultimo minuto): stima in corso…'; return;
+  }
+  const finestraFondo = Math.min(FONDO_S, ev.tValido), finestra = Math.min(FONDO_S, ev.tAttivo);
+  $('eventiFondo').textContent = `Fondo (mediana ${finestraFondo < FONDO_S ? `degli ultimi ${Math.round(finestraFondo)} s` : "dell'ultimo minuto"}): ${ev.fondo.toFixed(1)} dB`;
+  if (finestra < MIN_STIMA_S) { $('eventiMin').textContent = '…'; $('eventiPicco').textContent = `stima in corso (${Math.round(finestra)}/${MIN_STIMA_S} s)`; }
+  else {
+    $('eventiMin').textContent = (ev.eventi.length / (finestra / 60)).toFixed(1);
+    $('eventiPicco').textContent = ev.eventi.length
+      ? `${mediaPotenza(ev.eventi.map(e => e.picco)).toFixed(1)} dB (+${(ev.eventi.reduce((s, e) => s + e.sopra, 0) / ev.eventi.length).toFixed(1)} sul fondo)`
+      : 'nessun evento';
+  }
+}
+
+function avviaMisuraEventi() {
+  ev.misura = {
+    tValido: 0, eventi: [],
+    nome: $('nome').value.trim() || 'Punto ' + (punti.length + 1),
+    banda: `${$('fmin').value}–${$('fmax').value} Hz`,
+  };
+  $('salva').disabled = true; $('salva').textContent = 'Ascolto… ' + MISURA_EVENTI_S + ' s';
+}
+
+function concludiMisuraEventi() {
+  const m = ev.misura; ev.misura = null;
+  const eventiMin = m.eventi.length / (m.tValido / 60);
+  const p = {
+    n: m.nome, modo: 'eventi', eventiMin, fondo: ev.fondo,
+    v: m.eventi.length ? mediaPotenza(m.eventi.map(e => e.picco)) : null, // picco medio
+    banda: m.banda, t: new Date().toISOString(),
+  };
+  punti.push(p);
+  localStorage.setItem(CHIAVE_PUNTI, JSON.stringify(punti));
+  $('nome').value = '';
+  $('salva').disabled = false; cambiaModoEventi();
+  mostraPunti();
+  avviso(`Punto salvato\n${p.n}\n${eventiMin.toFixed(1)} eventi/min`, [100]);
+}
+
+function cambiaModoEventi() {
+  $('pannelloEventi').hidden = !$('eventi').checked;
+  if (!ev.misura && !misura) $('salva').textContent = $('eventi').checked ? 'Salva punto (20 s)' : 'Salva punto';
+  aggiornaPannelloEventi();
+}
+$('eventi').onchange = cambiaModoEventi;
+const eventiSalvata = +localStorage.getItem(CHIAVE_EVENTI_SOGLIA);
+$('eventiSoglia').value = eventiSalvata >= 3 && eventiSalvata <= 20 ? eventiSalvata : 6;
+const mostraEventiSoglia = () => { $('eventiSogliaVal').textContent = $('eventiSoglia').value + ' dB'; };
+mostraEventiSoglia();
+$('eventiSoglia').oninput = () => { mostraEventiSoglia(); localStorage.setItem(CHIAVE_EVENTI_SOGLIA, $('eventiSoglia').value); };
 
 // --- Schermo sempre acceso mentre ascolta (Wake Lock API) ---
 let wakeLock = null;
