@@ -210,6 +210,10 @@ ol{padding-left:22px;margin:6px 0}li{margin:4px 0}
 <script>
 {
 const $ = id => document.getElementById(id);
+// Nei filtri passa-alto/passa-basso del Web Audio Q è in dB: −3,01 dB (= 0,707 lineare) dà un Butterworth,
+// senza risonanza. Con Q = 0,707 (preso come lineare, ma letto in dB) i filtri erano risonanti e su una
+// banda stretta sommavano due picchi: +6 dB a 350 Hz con la banda 200–500 Hz.
+const Q_BUTTERWORTH = -3.0103;
 let ctx, an, fbuf, bbuf, livello = null, massimo = -Infinity, punti = [], classificatore = null;
 let misura = null; // misura in corso: { inizio, campioni[], nome, banda }
 const DURATA_MISURA = 3000, CHIAVE_PUNTI = 'cercaSuoni.punti', CHIAVE_AVVISO = 'cercaSuoni.avvisoInsetti', CHIAVE_SOGLIA = 'cercaSuoni.sogliaInsetti', CHIAVE_SONORO = 'cercaSuoni.avvisoSonoro', CHIAVE_LETTERA = 'cercaSuoni.prossimaLettera', CHIAVE_AUTO_SOGLIA = 'cercaSuoni.autoSoglia', CHIAVE_CATEGORIA = 'cercaSuoni.categoria', CHIAVE_EVENTI_SOGLIA = 'cercaSuoni.eventiSoglia';
@@ -581,9 +585,7 @@ function curvaTetto() {
 }
 
 function avviaCuffia() {
-  // Nei filtri passa-alto/passa-basso del Web Audio Q è in dB: −3,01 dB (= 0,707 lineare) dà un Butterworth
-  // senza risonanza. Con Q = 0,707 "lineare" i quattro filtri sommavano due picchi: +6 dB a 350 Hz su 200–500 Hz.
-  const f = tipo => { const b = ctx.createBiquadFilter(); b.type = tipo; b.Q.value = -3.0103; return b; };
+  const f = tipo => { const b = ctx.createBiquadFilter(); b.type = tipo; b.Q.value = Q_BUTTERWORTH; return b; };
   const filtri = [f('highpass'), f('highpass'), f('lowpass'), f('lowpass')];
   const guadagno = ctx.createGain();
   const limitatore = ctx.createDynamicsCompressor(); impostaLimitatore(limitatore);
@@ -851,11 +853,13 @@ $('copia').onclick = async () => {
 // Il processore riceve OGNI blocco audio (~21 ms), quindi i picchi brevi non si perdono anche se
 // lo schermo rallenta (il livello principale invece si legge una volta per fotogramma).
 const BLOCCO = 1024, FONDO_S = 60, MIN_FONDO_S = 3, MISURA_EVENTI_S = 20, MIN_STIMA_S = 10;
-// Tarato perché un suono continuo nella banda dia circa lo stesso valore del livello principale (FFT +100):
-// con un tono a 2 kHz il valore grezzo (energia filtrata +100) risultava 12,5 dB più alto.
-const OFFSET_EVENTI = 87.5;
+// Tarato perché un tono nella banda dia lo stesso valore del livello principale (FFT +100). Con i filtri
+// Butterworth (v12) il valore grezzo (energia filtrata +100) risultava 8,2 dB più alto sulla banda intera;
+// in più si compensa l'attenuazione dei filtri al centro della banda (fino a ~3 dB sulle bande strette),
+// calcolata da getFrequencyResponse. (Fino alla v11 era 87,5 con filtri risonanti.)
+const OFFSET_EVENTI = 91.8;
 const ev = {
-  filtri: [], storia: [], fondo: null, ultimoFondo: 0,
+  filtri: [], correzione: 0, storia: [], fondo: null, ultimoFondo: 0,
   eventi: [], inEvento: false, picco: -Infinity,
   t: 0,        // tempo audio elaborato, in secondi
   tValido: 0,  // tempo valido (senza bip/vibrazioni) dall'ultimo azzeramento
@@ -864,7 +868,7 @@ const ev = {
 };
 
 function creaRilevatoreEventi(src) {
-  const f = (type) => { const b = ctx.createBiquadFilter(); b.type = type; b.Q.value = Math.SQRT1_2; return b; };
+  const f = (type) => { const b = ctx.createBiquadFilter(); b.type = type; b.Q.value = Q_BUTTERWORTH; return b; };
   ev.filtri = [f('highpass'), f('highpass'), f('lowpass'), f('lowpass')];
   const proc = ctx.createScriptProcessor(BLOCCO, 1, 1), muto = ctx.createGain(); muto.gain.value = 0;
   let nodo = src; for (const b of ev.filtri) { nodo.connect(b); nodo = b; }
@@ -882,6 +886,11 @@ function aggiornaFiltri() {
   const hi = Math.max(lo + 10, Math.min(+$('fmax').value || nyq, nyq - 100));
   ev.filtri[0].frequency.value = ev.filtri[1].frequency.value = lo;
   ev.filtri[2].frequency.value = ev.filtri[3].frequency.value = hi;
+  // Guadagno della catena al centro (geometrico) della banda: si toglie, così un suono al centro
+  // della banda vale come nel livello principale, anche sulle bande strette
+  const centro = new Float32Array([Math.sqrt(lo * hi)]), mag = new Float32Array(1), fase = new Float32Array(1);
+  let g = 1; for (const b of ev.filtri) { b.getFrequencyResponse(centro, mag, fase); g *= mag[0]; }
+  ev.correzione = g > 0 ? -20 * Math.log10(g) : 0;
 }
 
 // Cambiando banda cambiano i livelli: si ricomincia a stimare fondo ed eventi
@@ -902,7 +911,7 @@ const mediaPotenza = dbs => 10 * Math.log10(dbs.reduce((s, x) => s + 10 ** (x / 
 // tCtx: istante del blocco nel tempo dell'AudioContext (serve alla sentinella per ritagliare le clip)
 function bloccoEventi(d, durata, tCtx) {
   let s = 0; for (let i = 0; i < d.length; i++) s += d[i] * d[i];
-  const L = 10 * Math.log10(s / d.length + 1e-12) + OFFSET_EVENTI;
+  const L = 10 * Math.log10(s / d.length + 1e-12) + OFFSET_EVENTI + ev.correzione;
   ev.t += durata;
   // Bip e vibrazioni li sente anche il microfono: quei blocchi non contano (e un evento aperto si scarta)
   if (performance.now() < misureSospeseFino) { ev.inEvento = false; return; }
@@ -1079,7 +1088,7 @@ async function potaClip() {
 // --- Buffer circolare: tutto lo spettro fino a 7 kHz, ricampionato a 16 kHz ---
 function creaRegistratore() {
   if (sent.proc) return;
-  const passaBasso = () => { const b = ctx.createBiquadFilter(); b.type = 'lowpass'; b.frequency.value = 7000; b.Q.value = Math.SQRT1_2; return b; };
+  const passaBasso = () => { const b = ctx.createBiquadFilter(); b.type = 'lowpass'; b.frequency.value = 7000; b.Q.value = Q_BUTTERWORTH; return b; };
   const a = passaBasso(), b = passaBasso(), proc = ctx.createScriptProcessor(4096, 1, 1), muto = ctx.createGain();
   muto.gain.value = 0;
   ingresso.connect(a); a.connect(b); b.connect(proc); proc.connect(muto); muto.connect(ctx.destination);
