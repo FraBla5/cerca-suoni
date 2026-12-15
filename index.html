@@ -4,6 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Cerca Suoni</title>
+<meta name="theme-color" content="#0f1418">
+<meta name="description" content="Trova la sorgente di un suono misurando il livello con il microfono.">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <style>
 :root{--bg:#0f1418;--card:#1a2228;--ink:#eef2f4;--dim:#9aa7b0;--acc:#ffb400;--ok:#2ecc71}
 *{box-sizing:border-box}
@@ -26,6 +31,8 @@ ol{padding-left:22px;margin:6px 0}li{margin:4px 0}
 <h1>Cerca Suoni</h1>
 <p class="dim" id="stato">Premi Avvia e consenti l'uso del microfono.</p>
 <button id="avvia">Avvia</button>
+<button id="installa" hidden>Installa l'app</button>
+<p class="dim" id="offline"></p>
 
 <div class="card">
   <label for="preset">Cosa stai cercando?</label>
@@ -125,7 +132,8 @@ function disegna() {
 async function avviaClassificatore(src) {
   try {
     $('classi').innerHTML = '<li class="dim">Carico il modello (solo la prima volta)…</li>';
-    const { AudioClassifier, FilesetResolver } = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-audio@0.10.14');
+    // URL esplicito (non quello "nudo" del pacchetto) perché il service worker lo tiene in cache offline
+    const { AudioClassifier, FilesetResolver } = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-audio@0.10.14/audio_bundle.mjs');
     const files = await FilesetResolver.forAudioTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-audio@0.10.14/wasm');
     classificatore = await AudioClassifier.createFromOptions(files, { baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/audio_classifier/yamnet/float32/1/yamnet.tflite' }, maxResults: 5 });
     const buf = new Float32Array(ctx.sampleRate); let pos = 0; // 1 secondo di audio
@@ -152,6 +160,26 @@ $('salva').onclick = () => {
   const best = Math.max(...punti.map(p => p.v));
   $('punti').innerHTML = [...punti].sort((a, b) => b.v - a.v).map(p =>
     `<li class="${p.v === best ? 'top' : ''}">${p.n.replace(/[&<>"']/g, '')} — ${p.v.toFixed(1)} dB</li>`).join('');
+};
+
+// --- PWA: funzionamento offline e installazione ---
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js').then(async () => {
+    await navigator.serviceWorker.ready;
+    const pronti = await caches.open('cerca-suoni-ml-0.10.14-yamnet1').then(c => c.keys()).catch(() => []);
+    $('offline').textContent = pronti.length >= 4
+      ? 'Pronta anche offline, compreso il riconoscimento dei suoni.'
+      : 'Pronta offline. Il riconoscimento dei suoni sarà disponibile offline dopo il primo uso con internet.';
+  }).catch(e => { $('offline').textContent = 'Modalità offline non disponibile: ' + e.message; });
+}
+let richiestaInstall = null;
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); richiestaInstall = e; $('installa').hidden = false; });
+addEventListener('appinstalled', () => { richiestaInstall = null; $('installa').hidden = true; });
+$('installa').onclick = async () => {
+  if (!richiestaInstall) return;
+  richiestaInstall.prompt();
+  await richiestaInstall.userChoice;
+  richiestaInstall = null; $('installa').hidden = true;
 };
 }
 </script>
