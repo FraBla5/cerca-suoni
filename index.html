@@ -675,6 +675,17 @@ document.addEventListener('visibilitychange', () => {
   if (ctx && !wakeLock && document.visibilityState === 'visible') tieniSchermoAcceso();
 });
 
+// --- Pulizia dei resti della sezione Mappa (v8, rimossa) ---
+localStorage.removeItem('cercaSuoni.mappa');
+localStorage.removeItem('cercaSuoni.griglia');
+if ('caches' in window) (async () => {
+  try {
+    await caches.delete('cerca-suoni-tessere'); // tessere OpenStreetMap già viste
+    const ml = await caches.open('cerca-suoni-ml-0.10.14-yamnet1');
+    for (const r of await ml.keys()) if (r.url.includes('/leaflet@')) await ml.delete(r); // libreria della mappa
+  } catch {}
+})();
+
 // --- PWA: funzionamento offline e installazione ---
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('sw.js').then(async () => {
