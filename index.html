@@ -43,6 +43,11 @@ ol{padding-left:22px;margin:6px 0}li{margin:4px 0}
 #eventiSpia{color:#33424c;font-size:28px;transition:color .3s}#eventiSpia.on{color:var(--acc);transition:none}
 #punti li .tipo{color:var(--dim);font-size:13px;font-weight:400}
 .primario{background:var(--acc);color:#111;font-weight:700;border:0}
+.primario.attivo{background:#e74c3c;color:#fff}
+.distintivo{background:var(--ok);color:#06210f;font-weight:800;border-radius:999px;padding:4px 12px;font-size:14px}
+#sopraFondo{font-size:18px;font-weight:700;color:var(--ok)}
+.suggerimento{background:#0b0f12;border-left:4px solid var(--acc);border-radius:6px;padding:8px 10px;margin:4px 0 10px}
+#cuffiaGuadagno{width:100%;padding:0;border:0;background:none;accent-color:var(--acc)}
 .nascosto{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0;padding:0;min-height:0}
 #sentinella{position:fixed;inset:0;z-index:300;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;
   touch-action:manipulation;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
@@ -94,14 +99,32 @@ ol{padding-left:22px;margin:6px 0}li{margin:4px 0}
 
 <div class="card">
   <p class="dim">Livello nella banda (più alto = più vicino)</p>
-  <div><span id="db">--</span> <span class="dim">dB</span></div>
+  <div><span id="db">--</span> <span class="dim">dB</span> <span id="sopraFondo" hidden></span></div>
   <div class="barra"><div id="riemp"></div></div>
   <div class="riga" style="margin-top:10px">
     <span>Massimo: <b id="max">--</b> dB</span>
     <button id="azzera">Azzera massimo</button>
   </div>
+  <div class="riga" style="margin-top:10px">
+    <button id="registraFondo">Registra il fondo (5 s)</button>
+    <span id="fondoAttivo" class="distintivo" hidden>Fondo attivo</span>
+    <button id="rimuoviFondo" hidden>Rimuovi fondo</button>
+  </div>
+  <p class="dim" id="fondoStato">Registra il fondo in silenzio relativo (senza il suono che cerchi): da quel momento le misure tolgono il rumore di fondo.</p>
   <canvas id="spettro"></canvas>
   <p class="dim">Spettrogramma 0–8 kHz: in basso i suoni gravi, in alto gli acuti.</p>
+</div>
+
+<div class="card" id="cardCuffia">
+  <h2 style="margin-top:0">Stetoscopio</h2>
+  <p class="suggerimento">Appoggia il bordo del telefono, lato microfono, al muro o al tubo e resta fermo.</p>
+  <label for="microfono">Microfono</label>
+  <select id="microfono" style="width:100%;margin-top:6px"><option value="">Predefinito</option></select>
+  <p class="dim" id="microfonoNota">I nomi dei microfoni compaiono dopo aver premuto Avvia.</p>
+  <button id="cuffia" class="primario" style="width:100%;margin-top:8px">Ascolta in cuffia</button>
+  <label for="cuffiaGuadagno" class="dim" style="display:block;margin-top:8px">Amplificazione: <b id="cuffiaGuadagnoVal">0 dB</b></label>
+  <input type="range" id="cuffiaGuadagno" min="0" max="30" step="1" value="0">
+  <p class="dim" id="cuffiaStato">Ascolti solo la banda scelta in alto. Un limitatore impedisce che i colpi improvvisi arrivino forti e il volume massimo è bloccato.</p>
 </div>
 
 <div class="card" id="cardEventi">
@@ -211,12 +234,23 @@ $('avvia').onclick = () => avviaAscolto();
 let ingresso = null, stream = null, traccia = null, src = null;
 async function collegaMicrofono() {
   // Disattiviamo i filtri automatici: falserebbero la misura del volume
-  const nuovo = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+  const base = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+  const id = $('microfono').value; // microfono scelto nel menu (di solito quello del telefono)
+  let nuovo;
+  collegaMicrofono.fallito = null;
+  try { nuovo = await navigator.mediaDevices.getUserMedia({ audio: id ? { ...base, deviceId: { exact: id } } : base }); }
+  catch (e) {
+    if (!id || e.name === 'NotAllowedError') throw e;
+    nuovo = await navigator.mediaDevices.getUserMedia({ audio: base }); // il microfono scelto non c'è più: quello predefinito
+    collegaMicrofono.fallito = id; // per non riprovarlo di continuo
+    $('microfonoNota').textContent = 'Il microfono scelto non risponde: sto usando quello predefinito del sistema.';
+  }
   if (src) src.disconnect();
   if (stream) stream.getTracks().forEach(t => t.stop());
   stream = nuovo; traccia = nuovo.getAudioTracks()[0];
   for (const tipo of ['ended', 'mute', 'unmute']) traccia.addEventListener(tipo, () => controllaMicrofono());
   src = ctx.createMediaStreamSource(nuovo); src.connect(ingresso);
+  elencaMicrofoni(); // dopo il permesso i microfoni hanno un nome
 }
 
 // Avvia l'ascolto (se non è già attivo). Restituisce true se il microfono è pronto.
@@ -243,11 +277,16 @@ async function avviaAscolto() {
   } catch (e) { $('stato').textContent = 'Errore microfono: ' + e.message; return false; }
 }
 
+function indiciBanda() {
+  const hz = ctx.sampleRate / an.fftSize;
+  return [Math.max(1, Math.floor(+$('fmin').value / hz)), Math.min(fbuf.length - 1, Math.ceil(+$('fmax').value / hz))];
+}
+// Con il fondo registrato, ogni banda FFT perde la potenza del fondo (sottrazione in potenza, mai sotto zero)
 function livelloBanda() {
   an.getFloatFrequencyData(fbuf);
-  const hz = ctx.sampleRate / an.fftSize;
-  const i0 = Math.max(1, Math.floor(+$('fmin').value / hz)), i1 = Math.min(fbuf.length - 1, Math.ceil(+$('fmax').value / hz));
-  let e = 0; for (let i = i0; i <= i1; i++) e += 10 ** (fbuf[i] / 10);
+  const [i0, i1] = indiciBanda(), F = fondoSpettro.potenze;
+  let e = 0;
+  for (let i = i0; i <= i1; i++) { const p = 10 ** (fbuf[i] / 10); e += F ? Math.max(0, p - F[i]) : p; }
   return 10 * Math.log10(e + 1e-12) + 100; // +100 per avere numeri positivi
 }
 
@@ -261,13 +300,15 @@ function disegna() {
   $('db').textContent = livello.toFixed(1); $('max').textContent = massimo.toFixed(1);
   $('riemp').style.width = Math.max(0, Math.min(100, (livello - 20) * 1.25)) + '%';
   const valido = campioneValido();
+  if (fondoSpettro.registra) accumulaFondo(valido);
+  mostraSopraFondo();
   if (misura) avanzaMisura(v, valido);
   if (auto.attiva) aggiornaAuto(v, valido);
   // spettrogramma che scorre
   if (cv.width !== cv.clientWidth) { cv.width = cv.clientWidth; cv.height = cv.clientHeight; }
   g.drawImage(cv, -2, 0);
-  an.getByteFrequencyData(bbuf);
   const nb = Math.floor(8000 / (ctx.sampleRate / an.fftSize));
+  if (fondoSpettro.potenze) spettroSenzaFondo(nb); else an.getByteFrequencyData(bbuf);
   for (let y = 0; y < cv.height; y++) {
     const b = bbuf[Math.floor((1 - y / cv.height) * nb)];
     g.fillStyle = `hsl(${240 - b}, 90%, ${b / 2.8}%)`; g.fillRect(cv.width - 2, y, 2, 1);
@@ -395,7 +436,7 @@ function avviso(testo, vibrazione, { durata = 1000, grande = null } = {}) {
     navigator.vibrate(vibrazione);
     sospendiMisure([].concat(vibrazione).reduce((s, x) => s + x, 0));
   }
-  if ($('avvisoSonoro').checked) bip();
+  if ($('avvisoSonoro').checked && !cuffia.attiva) bip(); // in cuffia il bip arriverebbe dritto nelle orecchie
 }
 
 // Bip breve e acuto. Il microfono lo sente (i filtri antieco sono spenti):
@@ -423,6 +464,215 @@ $('provaVibrazione').onclick = () => {
     ? 'Vibrazione inviata. Se non senti nulla, controlla che il telefono non sia in modalità silenziosa senza vibrazione.'
     : 'Il browser ha rifiutato la vibrazione.';
 };
+
+// =====================================================================================
+// --- Togli il rumore di fondo ---
+// "Registra il fondo" salva per 5 s la potenza media di ogni banda FFT. Poi livello, massimo, punti,
+// modalità automatica e spettrogramma usano segnale − fondo, banda per banda, in potenza (mai sotto zero).
+// L'audio in cuffia e la modalità eventi (che ha già un suo fondo) non sono toccati.
+// =====================================================================================
+const DURATA_FONDO_MS = 5000;
+const fondoSpettro = {
+  potenze: null,   // potenza media del fondo per ogni banda FFT (lineare)
+  L: null,         // livello del fondo nella banda in uso, in dB (stessa scala del livello)
+  registra: null,  // registrazione in corso: { inizio, somma, n }
+};
+
+$('registraFondo').onclick = async () => {
+  if (fondoSpettro.registra) return;
+  if (!(await avviaAscolto())) return;
+  fondoSpettro.registra = { inizio: performance.now(), somma: new Float64Array(an.frequencyBinCount), n: 0 };
+  $('registraFondo').disabled = true;
+  $('fondoStato').textContent = 'Registro il fondo: resta in silenzio e non muovere il telefono…';
+};
+
+// Chiamata a ogni fotogramma durante la registrazione (fbuf contiene lo spettro appena letto)
+function accumulaFondo(valido) {
+  const r = fondoSpettro.registra, passato = performance.now() - r.inizio;
+  if (valido) { for (let i = 0; i < fbuf.length; i++) r.somma[i] += 10 ** (fbuf[i] / 10); r.n++; }
+  if (passato < DURATA_FONDO_MS || !r.n) {
+    $('registraFondo').textContent = 'Registro il fondo… ' + Math.max(1, Math.ceil((DURATA_FONDO_MS - passato) / 1000));
+    return;
+  }
+  const P = new Float32Array(fbuf.length);
+  for (let i = 0; i < P.length; i++) P[i] = r.somma[i] / r.n;
+  const [i0, i1] = indiciBanda();
+  let e = 0; for (let i = i0; i <= i1; i++) e += P[i];
+  Object.assign(fondoSpettro, { potenze: P, L: 10 * Math.log10(e + 1e-12) + 100, registra: null });
+  // Le misure cambiano scala: si riparte da capo con livello, massimo e finestra automatica
+  livello = null; massimo = -Infinity; svuotaFinestraAuto();
+  $('registraFondo').disabled = false; $('registraFondo').textContent = 'Registra di nuovo il fondo';
+  $('fondoAttivo').hidden = $('rimuoviFondo').hidden = $('sopraFondo').hidden = false;
+  $('fondoStato').textContent = `Fondo registrato: ${fondoSpettro.L.toFixed(1)} dB nella banda ${$('fmin').value}–${$('fmax').value} Hz. ` +
+    'Livello, punti e spettrogramma ora mostrano solo ciò che supera il fondo.';
+}
+
+function rimuoviFondo(messaggio = 'Fondo rimosso: le misure includono di nuovo il rumore di fondo.') {
+  const cera = !!fondoSpettro.potenze;
+  Object.assign(fondoSpettro, { potenze: null, L: null, registra: null });
+  $('registraFondo').disabled = false; $('registraFondo').textContent = 'Registra il fondo (5 s)';
+  $('fondoAttivo').hidden = $('rimuoviFondo').hidden = $('sopraFondo').hidden = true;
+  $('fondoStato').textContent = messaggio;
+  if (cera) { livello = null; massimo = -Infinity; svuotaFinestraAuto(); }
+}
+$('rimuoviFondo').onclick = () => rimuoviFondo();
+
+// Dati da aggiungere a un punto misurato con il fondo tolto
+function datiFondo(media) { return fondoSpettro.potenze ? { sopraFondo: media - fondoSpettro.L, fondoTolto: fondoSpettro.L } : {}; }
+
+// Con solo rumore, la sottrazione lascia un piccolo residuo (le fluttuazioni del fondo), di solito
+// 5–8 dB sotto il fondo (misurato con rumore bianco): sotto i −4 dB lo si indica come "al livello del fondo".
+const RESIDUO_DB = -4;
+function testoRispettoFondo(x) {
+  if (x < RESIDUO_DB) return 'al livello del fondo';
+  return x >= 0 ? `+${x.toFixed(1)} dB sopra il fondo` : `${Math.abs(x).toFixed(1)} dB sotto il fondo`;
+}
+function mostraSopraFondo() {
+  if (!fondoSpettro.potenze || livello === null) return;
+  $('sopraFondo').textContent = testoRispettoFondo(livello - fondoSpettro.L);
+}
+
+// Spettrogramma senza fondo: stessa scala di getByteFrequencyData (minDecibels…maxDecibels → 0…255)
+function spettroSenzaFondo(nb) {
+  const F = fondoSpettro.potenze, min = an.minDecibels, span = an.maxDecibels - an.minDecibels;
+  for (let i = 0; i <= nb && i < bbuf.length; i++) {
+    const p = Math.max(0, 10 ** (fbuf[i] / 10) - F[i]);
+    bbuf[i] = Math.max(0, Math.min(255, Math.round(255 * (10 * Math.log10(p + 1e-30) - min) / span)));
+  }
+}
+
+// =====================================================================================
+// --- Stetoscopio: ascolto in cuffia ---
+// microfono → passa-alto ×2 → passa-basso ×2 (banda scelta) → amplificazione 0…+30 dB
+//           → limitatore (DynamicsCompressor) → tetto fisso → uscita
+// =====================================================================================
+const AVVISO_CUFFIA = 'Usa le cuffie, mai l\'altoparlante (crea un fischio). Vanno bene auricolari USB-C, adattatore jack o Bluetooth (con il Bluetooth il suono arriva con un leggero ritardo).';
+const LIMITE_SOGLIA_DB = -12, LIMITE_RAPPORTO = 20;
+function impostaLimitatore(c) {
+  c.threshold.value = LIMITE_SOGLIA_DB; c.knee.value = 0; c.ratio.value = LIMITE_RAPPORTO;
+  c.attack.value = 0.001; c.release.value = 0.15;
+}
+// Il DynamicsCompressor aggiunge da solo un guadagno di compensazione (makeup) ai suoni deboli, che
+// varia da browser a browser (in Chrome con soglia −24 dB erano circa +22 dB). Lo misuriamo una volta
+// con un rendering offline e lo togliamo, così a 0 dB di amplificazione si sente il microfono com'è.
+let compensazioneLimitatore = null;
+async function misuraCompensazione() {
+  if (compensazioneLimitatore !== null) return compensazioneLimitatore;
+  try {
+    const sr = 16000, oc = new OfflineAudioContext(1, sr / 2, sr);
+    const o = oc.createOscillator(), g = oc.createGain(), c = oc.createDynamicsCompressor();
+    o.frequency.value = 440; g.gain.value = 0.001; impostaLimitatore(c); // −60 dB: molto sotto la soglia
+    o.connect(g); g.connect(c); c.connect(oc.destination); o.start();
+    const d = (await oc.startRendering()).getChannelData(0).subarray(sr / 4); // seconda metà, a regime
+    let e = 0; for (const x of d) e += x * x;
+    const guadagno = Math.sqrt(e / d.length) / (0.001 / Math.SQRT2);
+    compensazioneLimitatore = guadagno > 0.1 && guadagno < 1000 ? 1 / guadagno : 10 ** (-LIMITE_SOGLIA_DB * (1 - 1 / LIMITE_RAPPORTO) / -20);
+  } catch { compensazioneLimitatore = 10 ** (-LIMITE_SOGLIA_DB * (1 - 1 / LIMITE_RAPPORTO) / -20); } // compensazione piena
+  return compensazioneLimitatore;
+}
+const USCITA_MAX = 0.3; // ampiezza massima in uscita (circa −10 dB fondo scala): il volume non può superarla
+const cuffia = { attiva: false, nodi: null };
+
+function curvaTetto() {
+  // Saturazione dolce: lineare per i suoni deboli, non supera mai USCITA_MAX
+  const n = 2049, c = new Float32Array(n);
+  for (let i = 0; i < n; i++) { const x = (i / (n - 1)) * 2 - 1; c[i] = USCITA_MAX * Math.tanh(x / USCITA_MAX); }
+  return c;
+}
+
+function avviaCuffia() {
+  // Nei filtri passa-alto/passa-basso del Web Audio Q è in dB: −3,01 dB (= 0,707 lineare) dà un Butterworth
+  // senza risonanza. Con Q = 0,707 "lineare" i quattro filtri sommavano due picchi: +6 dB a 350 Hz su 200–500 Hz.
+  const f = tipo => { const b = ctx.createBiquadFilter(); b.type = tipo; b.Q.value = -3.0103; return b; };
+  const filtri = [f('highpass'), f('highpass'), f('lowpass'), f('lowpass')];
+  const guadagno = ctx.createGain();
+  const limitatore = ctx.createDynamicsCompressor(); impostaLimitatore(limitatore);
+  const compensa = ctx.createGain(); compensa.gain.value = compensazioneLimitatore;
+  const tetto = ctx.createWaveShaper(); tetto.curve = curvaTetto(); tetto.oversample = '2x';
+  const uscita = ctx.createGain(); uscita.gain.value = 0;
+  let nodo = ingresso;
+  for (const n of [...filtri, guadagno, limitatore, compensa, tetto, uscita]) { nodo.connect(n); nodo = n; }
+  uscita.connect(ctx.destination);
+  uscita.gain.setTargetAtTime(1, ctx.currentTime, 0.08); // entrata dolce, senza clic
+  cuffia.nodi = { filtri, guadagno, limitatore, uscita, primo: filtri[0] };
+  cuffia.attiva = true;
+  aggiornaFiltriCuffia(); impostaGuadagnoCuffia();
+  $('cuffia').textContent = 'Ferma ascolto in cuffia'; $('cuffia').classList.add('attivo');
+  $('cuffiaStato').textContent = `In ascolto in cuffia: banda ${$('fmin').value}–${$('fmax').value} Hz.`;
+}
+
+function fermaCuffia(messaggio = 'Ascolto in cuffia fermato.') {
+  if (!cuffia.attiva) return;
+  const { uscita, primo } = cuffia.nodi;
+  cuffia.attiva = false; cuffia.nodi = null;
+  uscita.gain.setTargetAtTime(0, ctx.currentTime, 0.03);
+  setTimeout(() => { try { ingresso.disconnect(primo); uscita.disconnect(); } catch {} }, 200);
+  $('cuffia').textContent = 'Ascolta in cuffia'; $('cuffia').classList.remove('attivo');
+  $('cuffiaStato').textContent = messaggio;
+}
+
+function aggiornaFiltriCuffia() {
+  if (!cuffia.attiva) return;
+  const nyq = ctx.sampleRate / 2, [hp1, hp2, lp1, lp2] = cuffia.nodi.filtri;
+  const lo = Math.min(Math.max(10, +$('fmin').value || 10), nyq - 200);
+  const hi = Math.max(lo + 10, Math.min(+$('fmax').value || nyq, nyq - 100));
+  hp1.frequency.value = hp2.frequency.value = lo; lp1.frequency.value = lp2.frequency.value = hi;
+  $('cuffiaStato').textContent = `In ascolto in cuffia: banda ${$('fmin').value}–${$('fmax').value} Hz.`;
+}
+function impostaGuadagnoCuffia() {
+  const db = +$('cuffiaGuadagno').value;
+  $('cuffiaGuadagnoVal').textContent = (db > 0 ? '+' : '') + db + ' dB';
+  if (cuffia.attiva) cuffia.nodi.guadagno.gain.setTargetAtTime(10 ** (db / 20), ctx.currentTime, 0.05);
+}
+$('cuffiaGuadagno').oninput = impostaGuadagnoCuffia;
+
+$('cuffia').onclick = async () => {
+  if (cuffia.attiva) { fermaCuffia(); return; }
+  if (!confirm(AVVISO_CUFFIA + '\n\nAttivare l\'ascolto?')) return;
+  if (!(await avviaAscolto())) return;
+  await misuraCompensazione();
+  $('cuffiaGuadagno').value = 0; // si riparte sempre senza amplificazione
+  avviaCuffia();
+};
+
+// --- Menu "Microfono": con auricolari Bluetooth o USB si continua a usare quello del telefono ---
+const CHIAVE_MICROFONO = 'cercaSuoni.microfono';
+const MIC_ESTERNO = /bluetooth|headset|head ?phone|cuffi|auricolar|usb|wired|airpods|buds|hands.?free|\bbt\b/i;
+const MIC_INTEGRATO = /built.?in|integrat|intern|speakerphone|phone|telefono|bottom|microphone array|array di microfoni/i;
+async function elencaMicrofoni() {
+  if (!navigator.mediaDevices?.enumerateDevices) return;
+  let mic;
+  try { mic = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput' && d.deviceId); }
+  catch { return; }
+  const sel = $('microfono');
+  if (!mic.length || !mic.some(d => d.label)) return; // prima del permesso non ci sono nomi
+  const scelto = localStorage.getItem(CHIAVE_MICROFONO);
+  const nome = (d, i) => d.label || `Microfono ${i + 1}`;
+  sel.replaceChildren(...mic.map((d, i) => new Option(nome(d, i) + (MIC_ESTERNO.test(d.label) ? ' (esterno)' : ''), d.deviceId)));
+  const reali = mic.filter(d => !/^(default|communications)$/.test(d.deviceId));
+  const integrato = reali.find(d => !MIC_ESTERNO.test(d.label) && MIC_INTEGRATO.test(d.label))
+    || reali.find(d => !MIC_ESTERNO.test(d.label)) || mic[0];
+  const preferito = mic.find(d => d.deviceId === scelto) || integrato;
+  sel.value = preferito.deviceId;
+  if (collegaMicrofono.fallito !== sel.value)
+    $('microfonoNota').textContent = preferito === integrato && !MIC_ESTERNO.test(integrato.label)
+      ? 'Preselezionato il microfono del telefono: resta questo anche con auricolari Bluetooth o USB collegati.'
+      : 'Microfono scelto da te.';
+  // Se si sta ascoltando da un altro microfono (es. il sistema è passato agli auricolari), si torna a quello scelto
+  const attuale = traccia?.getSettings?.().deviceId;
+  if (ctx && traccia?.readyState === 'live' && attuale && attuale !== sel.value && !elencaMicrofoni.inCorso
+      && collegaMicrofono.fallito !== sel.value) {
+    elencaMicrofoni.inCorso = true;
+    try { await collegaMicrofono(); } catch {} finally { elencaMicrofoni.inCorso = false; }
+  }
+}
+$('microfono').onchange = async () => {
+  localStorage.setItem(CHIAVE_MICROFONO, $('microfono').value);
+  $('microfonoNota').textContent = 'Microfono scelto da te.';
+  if (ctx) { try { await collegaMicrofono(); } catch (e) { $('microfonoNota').textContent = 'Microfono non disponibile: ' + e.message; } }
+};
+navigator.mediaDevices?.addEventListener?.('devicechange', () => elencaMicrofoni());
+elencaMicrofoni();
 
 // --- Punti misurati: media di 3 secondi, salvati in localStorage ---
 try { punti = JSON.parse(localStorage.getItem(CHIAVE_PUNTI)) || []; } catch { punti = []; }
@@ -453,14 +703,14 @@ function avanzaMisura(v, valido) {
   }
   // Media in potenza (non in dB), poi riconvertita in dB
   const media = 10 * Math.log10(misura.campioni.reduce((s, x) => s + 10 ** (x / 10), 0) / misura.campioni.length);
-  punti.push({ n: misura.nome, v: media, banda: misura.banda, t: new Date().toISOString() });
+  punti.push({ n: misura.nome, v: media, banda: misura.banda, t: new Date().toISOString(), ...datiFondo(media) });
   localStorage.setItem(CHIAVE_PUNTI, JSON.stringify(punti));
   misura = null;
   $('nome').value = '';
   $('salva').disabled = false; $('salva').textContent = 'Salva punto';
   mostraPunti();
   const p = punti[punti.length - 1];
-  avviso(`Punto salvato\n${p.n}\n${p.v.toFixed(1)} dB`, [100]);
+  avviso(`Punto salvato\n${p.n}\n${p.v.toFixed(1)} dB${testoSopra(p)}`, [100]);
 }
 
 // Punti di livello e punti a eventi misurano cose diverse: si ordinano e confrontano separatamente
@@ -474,8 +724,12 @@ function migliore(eventi) {
   const vals = punti.filter(p => eEventi(p) === eventi).map(valore).filter(isFinite);
   return vals.length ? Math.max(...vals) : null;
 }
+// Punto misurato con il fondo tolto: quanto sta sopra il fondo registrato
+function testoSopra(p) {
+  return typeof p.sopraFondo === 'number' ? ` (${testoRispettoFondo(p.sopraFondo)})` : '';
+}
 function testoPunto(p) {
-  if (!eEventi(p)) return `${p.n} — ${p.v.toFixed(1)} dB`;
+  if (!eEventi(p)) return `${p.n} — ${p.v.toFixed(1)} dB${testoSopra(p)}`;
   return `${p.n} — ${p.eventiMin.toFixed(1)} eventi/min` + (typeof p.v === 'number' ? `, picchi ${p.v.toFixed(1)} dB` : '');
 }
 
@@ -569,10 +823,11 @@ function aggiornaAuto(v, valido) {
 function salvaAuto(media) {
   const nome = lettera(prossimaLettera++);
   localStorage.setItem(CHIAVE_LETTERA, String(prossimaLettera));
-  punti.push({ n: nome, v: media, banda: `${$('fmin').value}–${$('fmax').value} Hz`, t: new Date().toISOString(), auto: true });
+  const p = { n: nome, v: media, banda: `${$('fmin').value}–${$('fmax').value} Hz`, t: new Date().toISOString(), auto: true, ...datiFondo(media) };
+  punti.push(p);
   localStorage.setItem(CHIAVE_PUNTI, JSON.stringify(punti));
   mostraPunti();
-  avviso(`Segna questo punto\n${media.toFixed(1)} dB`, [100], { durata: AVVISO_AUTO_MS, grande: nome });
+  avviso(`Segna questo punto\n${media.toFixed(1)} dB${testoSopra(p)}`, [100], { durata: AVVISO_AUTO_MS, grande: nome });
 }
 
 $('copia').onclick = async () => {
@@ -632,6 +887,8 @@ function aggiornaFiltri() {
 // Cambiando banda cambiano i livelli: si ricomincia a stimare fondo ed eventi
 function bandaCambiata() {
   aggiornaFiltri();
+  aggiornaFiltriCuffia();
+  if (fondoSpettro.potenze || fondoSpettro.registra) rimuoviFondo('Fondo cancellato perché hai cambiato banda: registralo di nuovo.');
   Object.assign(ev, { storia: [], fondo: null, eventi: [], inEvento: false, tValido: 0, tAttivo: 0 });
   if (ev.misura) Object.assign(ev.misura, { tValido: 0, eventi: [] });
 }
@@ -1045,6 +1302,7 @@ mostraImpostazioni();
 // sessione/interruzioneDa: per riprendere una notte dopo che l'app è stata chiusa
 async function avviaSentinella({ prova = false, sessione = null, interruzioneDa = null } = {}) {
   if (sent.attiva) return;
+  if (cuffia.attiva) fermaCuffia('Ascolto in cuffia spento: è partita la sentinella notturna.');
   if (!sessione && !(await controllaCarica())) return;
   const pronto = await avviaAscolto();
   if (!pronto && !sessione) { $('sentinellaStato').textContent = 'Serve il microfono per la sentinella.'; return; }
@@ -1286,6 +1544,7 @@ async function ascoltaClip(r, btn) {
   if (stesso) return;
   const c = await dbGet('clip', r.id);
   if (!c) { btn.textContent = 'Clip non disponibile'; btn.disabled = true; return; }
+  if (cuffia.attiva) fermaCuffia('Ascolto in cuffia spento per riprodurre la clip.');
   const url = URL.createObjectURL(c.wav), audio = new Audio(url);
   inAscolto = { audio, btn, r, url };
   btn.textContent = '■';
