@@ -4,7 +4,7 @@
 // - ML: libreria MediaPipe, WebAssembly e modello YAMNet (~10 MB). URL con versione
 //   fissa, quindi non cambiano mai: cache-first, e non vengono riscaricati quando cambia VERSIONE.
 
-const VERSIONE = 'v4';
+const VERSIONE = 'v5';
 const CACHE_APP = 'cerca-suoni-app-' + VERSIONE;
 const CACHE_ML = 'cerca-suoni-ml-0.10.14-yamnet1';
 
