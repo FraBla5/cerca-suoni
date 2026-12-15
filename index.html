@@ -25,6 +25,11 @@ button{cursor:pointer}#avvia{width:100%;background:var(--acc);color:#111;font-we
 canvas{width:100%;height:160px;background:#000;border-radius:10px;display:block;margin-top:12px}
 ol{padding-left:22px;margin:6px 0}li{margin:4px 0}
 .top{color:var(--acc);font-weight:700}
+#salva{min-width:150px;font-weight:700}#salva:disabled{background:var(--acc);color:#111;opacity:1;cursor:wait}
+.interruttore{display:flex;gap:10px;align-items:center;margin-top:8px;min-height:44px;cursor:pointer}
+.interruttore input{width:24px;height:24px;min-height:0;padding:0;accent-color:var(--acc)}
+.card.allerta{outline:3px solid var(--acc);background:#3a2e08}
+li.insetto{background:var(--acc);color:#111;border-radius:6px;padding:2px 6px;font-weight:800}
 </style>
 </head>
 <body>
@@ -32,6 +37,7 @@ ol{padding-left:22px;margin:6px 0}li{margin:4px 0}
 <p class="dim" id="stato">Premi Avvia e consenti l'uso del microfono.</p>
 <button id="avvia">Avvia</button>
 <button id="installa" hidden>Installa l'app</button>
+<p class="dim" id="schermo"></p>
 <p class="dim" id="offline"></p>
 
 <div class="card">
@@ -62,10 +68,11 @@ ol{padding-left:22px;margin:6px 0}li{margin:4px 0}
   <p class="dim">Spettrogramma 0–8 kHz: in basso i suoni gravi, in alto gli acuti.</p>
 </div>
 
-<div class="card">
+<div class="card" id="cardClassi">
   <h2 style="margin-top:0">Che suono è?</h2>
   <ol id="classi"><li class="dim">In attesa…</li></ol>
   <p class="dim">Riconoscimento con YAMNet (nomi in inglese, es. "Bee, wasp, etc.", "Drip", "Creak").</p>
+  <label class="interruttore"><input type="checkbox" id="avvisoInsetti" checked> Avviso api/insetti: vibra sopra il 30%</label>
 </div>
 
 <div class="card">
@@ -75,13 +82,19 @@ ol{padding-left:22px;margin:6px 0}li{margin:4px 0}
     <button id="salva">Salva punto</button>
   </div>
   <ol id="punti"></ol>
-  <p class="dim">Misura nello stesso modo in più punti: il più alto è la zona più vicina alla sorgente.</p>
+  <p class="dim">Ogni punto è la media di 3 secondi: tieni il telefono fermo. Misura nello stesso modo in più punti: il più alto è la zona più vicina alla sorgente.</p>
+  <div class="riga" style="margin-top:8px">
+    <button id="copia">Copia risultati</button>
+    <button id="nuova">Nuova ricerca</button>
+  </div>
 </div>
 
 <script>
 {
 const $ = id => document.getElementById(id);
 let ctx, an, fbuf, bbuf, livello = null, massimo = -Infinity, punti = [], classificatore = null;
+let misura = null; // misura in corso: { inizio, campioni[], nome, banda }
+const DURATA_MISURA = 3000, CHIAVE_PUNTI = 'cercaSuoni.punti', CHIAVE_AVVISO = 'cercaSuoni.avvisoInsetti';
 
 $('preset').onchange = () => { const [a,b] = $('preset').value.split(','); $('fmin').value = a; $('fmax').value = b; massimo = -Infinity; };
 $('azzera').onclick = () => { massimo = -Infinity; };
@@ -97,6 +110,7 @@ $('avvia').onclick = async () => {
     src.connect(an);
     fbuf = new Float32Array(an.frequencyBinCount); bbuf = new Uint8Array(an.frequencyBinCount);
     $('avvia').textContent = 'In ascolto'; $('stato').textContent = 'Microfono attivo. Muovi lentamente il telefono.';
+    tieniSchermoAcceso();
     disegna();
     avviaClassificatore(src);
   } catch (e) { $('stato').textContent = 'Errore microfono: ' + e.message; }
@@ -117,6 +131,7 @@ function disegna() {
   if (livello > massimo) massimo = livello;
   $('db').textContent = livello.toFixed(1); $('max').textContent = massimo.toFixed(1);
   $('riemp').style.width = Math.max(0, Math.min(100, (livello - 20) * 1.25)) + '%';
+  if (misura) avanzaMisura(v);
   // spettrogramma che scorre
   if (cv.width !== cv.clientWidth) { cv.width = cv.clientWidth; cv.height = cv.clientHeight; }
   g.drawImage(cv, -2, 0);
@@ -147,20 +162,118 @@ async function avviaClassificatore(src) {
   } catch (e) { $('classi').innerHTML = '<li class="dim">Riconoscimento non disponibile: ' + e.message + '</li>'; }
 }
 
+// --- Avviso api/insetti ---
+const INSETTI = ['Bee, wasp, etc.', 'Insect'], SOGLIA_INSETTI = 0.3;
+let ultimaVibrazione = 0;
+$('avvisoInsetti').checked = localStorage.getItem(CHIAVE_AVVISO) !== 'no';
+$('avvisoInsetti').onchange = () => {
+  localStorage.setItem(CHIAVE_AVVISO, $('avvisoInsetti').checked ? 'si' : 'no');
+  if (!$('avvisoInsetti').checked) $('cardClassi').classList.remove('allerta');
+};
+
 function mostra(r) {
-  const cats = r?.[0]?.classifications?.[0]?.categories || [];
-  $('classi').innerHTML = cats.slice(0, 5).map((c, i) =>
-    `<li class="${i ? '' : 'top'}">${c.categoryName} — ${(c.score * 100).toFixed(0)}%</li>`).join('');
+  const cats = (r?.[0]?.classifications?.[0]?.categories || []).slice(0, 5);
+  const avviso = $('avvisoInsetti').checked;
+  const insetto = c => avviso && INSETTI.includes(c.categoryName) && c.score > SOGLIA_INSETTI;
+  $('classi').replaceChildren(...cats.map((c, i) => {
+    const li = document.createElement('li');
+    li.textContent = `${c.categoryName} — ${(c.score * 100).toFixed(0)}%`;
+    li.className = insetto(c) ? 'insetto' : i ? '' : 'top';
+    return li;
+  }));
+  const trovato = cats.some(insetto);
+  $('cardClassi').classList.toggle('allerta', trovato);
+  // Al massimo una vibrazione ogni 4 secondi, per non vibrare di continuo
+  if (trovato && Date.now() - ultimaVibrazione > 4000 && navigator.vibrate) {
+    ultimaVibrazione = Date.now();
+    navigator.vibrate([200, 100, 200]);
+  }
 }
 
+// --- Punti misurati: media di 3 secondi, salvati in localStorage ---
+try { punti = JSON.parse(localStorage.getItem(CHIAVE_PUNTI)) || []; } catch { punti = []; }
+mostraPunti();
+
 $('salva').onclick = () => {
-  if (livello === null) return;
-  const n = $('nome').value.trim() || 'Punto ' + (punti.length + 1);
-  punti.push({ n, v: livello }); $('nome').value = '';
-  const best = Math.max(...punti.map(p => p.v));
-  $('punti').innerHTML = [...punti].sort((a, b) => b.v - a.v).map(p =>
-    `<li class="${p.v === best ? 'top' : ''}">${p.n.replace(/[&<>"']/g, '')} — ${p.v.toFixed(1)} dB</li>`).join('');
+  if (livello === null) { $('stato').textContent = 'Premi prima Avvia: serve il microfono per misurare.'; return; }
+  if (misura) return;
+  misura = {
+    inizio: performance.now(), campioni: [],
+    nome: $('nome').value.trim() || 'Punto ' + (punti.length + 1),
+    banda: `${$('fmin').value}–${$('fmax').value} Hz`,
+  };
+  $('salva').disabled = true;
+  $('salva').textContent = 'Fermo… 3';
 };
+
+// Chiamata a ogni fotogramma durante la misura, con il livello istantaneo (non smussato)
+function avanzaMisura(v) {
+  misura.campioni.push(v);
+  const passato = performance.now() - misura.inizio;
+  if (passato < DURATA_MISURA) {
+    $('salva').textContent = 'Fermo… ' + Math.ceil((DURATA_MISURA - passato) / 1000);
+    return;
+  }
+  // Media in potenza (non in dB), poi riconvertita in dB
+  const media = 10 * Math.log10(misura.campioni.reduce((s, x) => s + 10 ** (x / 10), 0) / misura.campioni.length);
+  punti.push({ n: misura.nome, v: media, banda: misura.banda, t: new Date().toISOString() });
+  localStorage.setItem(CHIAVE_PUNTI, JSON.stringify(punti));
+  misura = null;
+  $('nome').value = '';
+  $('salva').disabled = false; $('salva').textContent = 'Salva punto';
+  mostraPunti();
+}
+
+function puntiOrdinati() { return [...punti].sort((a, b) => b.v - a.v); }
+
+function mostraPunti() {
+  const best = Math.max(...punti.map(p => p.v));
+  $('punti').replaceChildren(...puntiOrdinati().map(p => {
+    const li = document.createElement('li');
+    li.textContent = `${p.n} — ${p.v.toFixed(1)} dB`;
+    if (p.v === best) li.className = 'top';
+    return li;
+  }));
+}
+
+$('nuova').onclick = () => {
+  if (punti.length && !confirm('Cancellare tutti i punti misurati e iniziare una nuova ricerca?')) return;
+  punti = []; localStorage.removeItem(CHIAVE_PUNTI); massimo = -Infinity;
+  mostraPunti();
+};
+
+$('copia').onclick = async () => {
+  if (!punti.length) { $('copia').textContent = 'Nessun punto da copiare'; setTimeout(() => $('copia').textContent = 'Copia risultati', 2000); return; }
+  const righe = puntiOrdinati().map((p, i) =>
+    `${i + 1}. ${p.n} — ${p.v.toFixed(1)} dB (banda ${p.banda || '?'}, ${p.t ? new Date(p.t).toLocaleString('it-IT') : ''})`);
+  const testo = `Cerca Suoni — risultati del ${new Date().toLocaleString('it-IT')}\n` +
+    `Il punto più alto è il più vicino alla sorgente.\n\n${righe.join('\n')}`;
+  try {
+    await navigator.clipboard.writeText(testo);
+  } catch {
+    // Ripiego per browser senza Clipboard API
+    const ta = document.createElement('textarea'); ta.value = testo; document.body.append(ta);
+    ta.select(); document.execCommand('copy'); ta.remove();
+  }
+  $('copia').textContent = 'Copiato ✓'; setTimeout(() => $('copia').textContent = 'Copia risultati', 2000);
+};
+
+// --- Schermo sempre acceso mentre ascolta (Wake Lock API) ---
+let wakeLock = null;
+async function tieniSchermoAcceso() {
+  if (!('wakeLock' in navigator)) { $('schermo').textContent = 'Questo browser non può tenere lo schermo acceso.'; return; }
+  try {
+    wakeLock = await navigator.wakeLock.request('screen');
+    wakeLock.addEventListener('release', () => { wakeLock = null; });
+    $('schermo').textContent = 'Schermo sempre acceso mentre ascolta.';
+  } catch (e) { // es. risparmio energetico attivo
+    $('schermo').textContent = 'Lo schermo potrebbe spegnersi (' + e.name + ').';
+  }
+}
+// Il blocco viene rilasciato quando l'app va in background: lo richiediamo al ritorno
+document.addEventListener('visibilitychange', () => {
+  if (ctx && !wakeLock && document.visibilityState === 'visible') tieniSchermoAcceso();
+});
 
 // --- PWA: funzionamento offline e installazione ---
 if ('serviceWorker' in navigator) {
