@@ -42,6 +42,24 @@ ol{padding-left:22px;margin:6px 0}li{margin:4px 0}
 #eventiSoglia{width:100%;padding:0;border:0;background:none;accent-color:var(--acc)}
 #eventiSpia{color:#33424c;font-size:28px;transition:color .3s}#eventiSpia.on{color:var(--acc);transition:none}
 #punti li .tipo{color:var(--dim);font-size:13px;font-weight:400}
+.primario{background:var(--acc);color:#111;font-weight:700;border:0}
+.nascosto{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0;padding:0;min-height:0}
+#sentinella{position:fixed;inset:0;z-index:300;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  touch-action:manipulation;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+#sentinella[hidden]{display:none}
+#orologio{font-size:clamp(56px,18vw,140px);font-weight:200;color:#2e2e2e;font-variant-numeric:tabular-nums;line-height:1;transition:transform 2s}
+#sentinellaInfo{font-size:14px;color:#262626;margin-top:12px;text-align:center;padding:0 20px;max-width:420px}
+#sentinellaInfo.vivo{color:#8a8a8a}
+#grafico{display:flex;align-items:stretch;gap:2px;height:150px;margin:10px 0 2px}
+#grafico .col{flex:1;min-width:0;display:flex;flex-direction:column;align-items:center}
+#grafico .area{flex:1;width:100%;display:flex;align-items:flex-end}
+#grafico .bar{width:100%;background:var(--acc);border-radius:3px 3px 0 0}
+#grafico .n,#grafico .h{font-size:11px;color:var(--dim);line-height:16px;height:16px;white-space:nowrap}
+#grafico .col.interrotta .area{background:repeating-linear-gradient(135deg,#3a1d1d 0 4px,transparent 4px 8px)}
+#rapporto{padding-left:0;list-style:none}
+#rapporto li{border-top:1px solid #2a363e;padding:8px 0;margin:0}
+#rapporto li.interruzione{color:#ff9a8a}
+#rapporto .riga button{min-height:40px;padding:6px 12px}
 #autoSoglia{width:100%;padding:0;border:0;background:none;accent-color:var(--acc)}
 #categoriaOra{font-weight:600}#categoriaOra.rilevato,li.rilevato{background:var(--acc);color:#111;border-radius:6px;padding:2px 6px;font-weight:800}
 </style>
@@ -138,6 +156,34 @@ ol{padding-left:22px;margin:6px 0}li{margin:4px 0}
   </div>
 </div>
 
+<div class="card" id="cardSentinella">
+  <h2 style="margin-top:0">Sentinella notturna</h2>
+  <p class="dim">Ascolta per tutta la notte e registra ogni evento con una clip di 5 secondi: picchi brevi (gocce, ticchettii) e suoni continui di oltre 20 secondi (es. acqua che scorre). Lo schermo resta acceso ma nero; tocca due volte per uscire. Tieni il telefono in carica.</p>
+  <p class="dim" id="sentinellaImpostazioni"></p>
+  <div class="riga" style="margin-top:8px">
+    <button id="sentinellaAvvia" class="primario">Avvia sentinella</button>
+    <button id="sentinellaProva">Prova rapida (2 min)</button>
+  </div>
+  <p class="dim" id="sentinellaStato"></p>
+
+  <h2>Rapporto della notte</h2>
+  <select id="notti" aria-label="Notte da mostrare" style="width:100%"></select>
+  <p id="rapportoTesta" class="dim"></p>
+  <div id="grafico" role="img"></div>
+  <p id="graficoLegenda" class="dim"></p>
+  <ol id="rapporto"></ol>
+  <div class="riga" style="margin-top:8px">
+    <button id="copiaRapporto">Copia rapporto</button>
+    <button id="cancellaNotte">Cancella notte</button>
+  </div>
+</div>
+
+<div id="sentinella" hidden role="dialog" aria-label="Sentinella notturna attiva">
+  <div id="orologio"></div>
+  <div id="sentinellaInfo"></div>
+  <button id="sentinellaEsci" class="nascosto">Esci dalla sentinella</button>
+</div>
+
 <script>
 {
 const $ = id => document.getElementById(id);
@@ -158,24 +204,44 @@ $('preset').onchange = () => {
 $('fmin').oninput = $('fmax').oninput = () => { svuotaFinestraAuto(); bandaCambiata(); };
 $('azzera').onclick = () => { massimo = -Infinity; };
 
-$('avvia').onclick = async () => {
-  if (ctx) return;
+$('avvia').onclick = () => avviaAscolto();
+
+// Il microfono entra in un nodo "ingresso" da cui partono tutte le analisi: se il sistema lo chiude
+// (chiamata, app sospesa) se ne collega uno nuovo allo stesso nodo senza ricostruire nulla.
+let ingresso = null, stream = null, traccia = null, src = null;
+async function collegaMicrofono() {
+  // Disattiviamo i filtri automatici: falserebbero la misura del volume
+  const nuovo = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+  if (src) src.disconnect();
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = nuovo; traccia = nuovo.getAudioTracks()[0];
+  for (const tipo of ['ended', 'mute', 'unmute']) traccia.addEventListener(tipo, () => controllaMicrofono());
+  src = ctx.createMediaStreamSource(nuovo); src.connect(ingresso);
+}
+
+// Avvia l'ascolto (se non è già attivo). Restituisce true se il microfono è pronto.
+async function avviaAscolto() {
+  if (ctx) {
+    if (ctx.state === 'suspended') await Promise.race([ctx.resume().catch(() => {}), new Promise(r => setTimeout(r, 1000))]);
+    return true;
+  }
   try {
-    // Disattiviamo i filtri automatici: falserebbero la misura del volume
-    const stream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
     ctx = new AudioContext();
-    const src = ctx.createMediaStreamSource(stream);
+    ingresso = ctx.createGain();
+    try { await collegaMicrofono(); } catch (e) { ctx.close(); ctx = null; throw e; }
+    ctx.onstatechange = () => controllaMicrofono();
     an = ctx.createAnalyser(); an.fftSize = 4096; an.smoothingTimeConstant = 0.5;
-    src.connect(an);
+    ingresso.connect(an);
     fbuf = new Float32Array(an.frequencyBinCount); bbuf = new Uint8Array(an.frequencyBinCount);
     $('avvia').textContent = 'In ascolto'; $('stato').textContent = 'Microfono attivo. Muovi lentamente il telefono.';
     tieniSchermoAcceso();
-    creaRilevatoreEventi(src);
+    creaRilevatoreEventi(ingresso);
     if ($('auto').checked) avviaAuto();
     disegna();
-    avviaClassificatore(src);
-  } catch (e) { $('stato').textContent = 'Errore microfono: ' + e.message; }
-};
+    avviaClassificatore(ingresso);
+    return true;
+  } catch (e) { $('stato').textContent = 'Errore microfono: ' + e.message; return false; }
+}
 
 function livelloBanda() {
   an.getFloatFrequencyData(fbuf);
@@ -186,7 +252,9 @@ function livelloBanda() {
 }
 
 const cv = $('spettro'), g = cv.getContext('2d');
+let disegnoFermo = false; // durante la sentinella non si disegna nulla, per consumare poco
 function disegna() {
+  if (sent.attiva) { disegnoFermo = true; return; }
   const v = livelloBanda();
   livello = livello === null ? v : livello * 0.8 + v * 0.2;
   if (livello > massimo) massimo = livello;
@@ -218,6 +286,7 @@ async function avviaClassificatore(src) {
     const proc = ctx.createScriptProcessor(4096, 1, 1), muto = ctx.createGain(); muto.gain.value = 0;
     src.connect(proc); proc.connect(muto); muto.connect(ctx.destination);
     proc.onaudioprocess = ev => {
+      if (sent.attiva) { pos = 0; return; } // in sentinella si classificano solo le clip degli eventi
       const d = ev.inputBuffer.getChannelData(0);
       for (let i = 0; i < d.length && pos < buf.length; i++) buf[pos++] = d[i];
       if (pos >= buf.length) { pos = 0; mostra(classificatore.classify(buf, ctx.sampleRate)); }
@@ -311,6 +380,7 @@ function sospendiMisure(ms) {
 
 // opzioni: durata in ms (predefinita 1 s), grande = testo da mostrare in grandissimo (la lettera)
 function avviso(testo, vibrazione, { durata = 1000, grande = null } = {}) {
+  if (sent.attiva) return; // sentinella notturna: niente lampeggi, vibrazioni o bip
   const l = $('lampo');
   l.replaceChildren();
   if (grande) { const s = document.createElement('div'); s.className = 'lettera'; s.textContent = grande; l.append(s); }
@@ -544,7 +614,8 @@ function creaRilevatoreEventi(src) {
   const proc = ctx.createScriptProcessor(BLOCCO, 1, 1), muto = ctx.createGain(); muto.gain.value = 0;
   let nodo = src; for (const b of ev.filtri) { nodo.connect(b); nodo = b; }
   nodo.connect(proc); proc.connect(muto); muto.connect(ctx.destination);
-  proc.onaudioprocess = e => bloccoEventi(e.inputBuffer.getChannelData(0), e.inputBuffer.duration);
+  // playbackTime è l'istante di uscita; l'ingresso è stato catturato circa due blocchi prima
+  proc.onaudioprocess = e => bloccoEventi(e.inputBuffer.getChannelData(0), e.inputBuffer.duration, e.playbackTime - 2 * e.inputBuffer.duration);
   aggiornaFiltri();
   setInterval(aggiornaPannelloEventi, 500); // indipendente dai fotogrammi
 }
@@ -571,33 +642,39 @@ function mediana(arr) {
 }
 const mediaPotenza = dbs => 10 * Math.log10(dbs.reduce((s, x) => s + 10 ** (x / 10), 0) / dbs.length);
 
-function bloccoEventi(d, durata) {
+// tCtx: istante del blocco nel tempo dell'AudioContext (serve alla sentinella per ritagliare le clip)
+function bloccoEventi(d, durata, tCtx) {
   let s = 0; for (let i = 0; i < d.length; i++) s += d[i] * d[i];
   const L = 10 * Math.log10(s / d.length + 1e-12) + OFFSET_EVENTI;
   ev.t += durata;
   // Bip e vibrazioni li sente anche il microfono: quei blocchi non contano (e un evento aperto si scarta)
   if (performance.now() < misureSospeseFino) { ev.inEvento = false; return; }
   ev.tValido += durata;
-  ev.storia.push({ t: ev.t, L });
-  while (ev.storia[0].t < ev.t - FONDO_S) ev.storia.shift();
-  if (ev.t - ev.ultimoFondo >= 0.5) { ev.fondo = mediana(ev.storia); ev.ultimoFondo = ev.t; }
-  if (ev.storia.length * durata < MIN_FONDO_S) return; // fondo non ancora affidabile
+  // In sentinella, mentre c'è un possibile suono continuo il fondo resta fermo:
+  // altrimenti dopo mezzo minuto il suono stesso diventerebbe il fondo e non sarebbe più "sopra".
+  const congela = sent.attiva && !!sent.cont;
+  if (!congela) ev.storia.push({ t: ev.t, L });
+  while (ev.storia.length && ev.storia[0].t < ev.t - FONDO_S) ev.storia.shift();
+  if (!congela && ev.t - ev.ultimoFondo >= 0.5) { ev.fondo = mediana(ev.storia); ev.ultimoFondo = ev.t; }
+  if (ev.fondo === null || (!congela && ev.storia.length * durata < MIN_FONDO_S)) return; // fondo non ancora affidabile
+  if (sent.attiva) sentinellaLivello(L, tCtx, durata);
   ev.tAttivo += durata;
   if (ev.misura) ev.misura.tValido += durata;
 
   const soglia = +$('eventiSoglia').value;
   if (!ev.inEvento) {
-    if (L >= ev.fondo + soglia) { ev.inEvento = true; ev.picco = L; }
+    if (L >= ev.fondo + soglia) { ev.inEvento = true; ev.picco = L; ev.inizioCtx = tCtx; }
   } else {
     ev.picco = Math.max(ev.picco, L);
     // Isteresi: l'evento finisce quando scende sotto metà soglia, così un picco non conta due volte
-    if (L < ev.fondo + soglia / 2) { ev.inEvento = false; registraEvento(ev.picco); }
+    if (L < ev.fondo + soglia / 2) { ev.inEvento = false; registraEvento(ev.picco, tCtx + durata); }
   }
   if (ev.misura && ev.misura.tValido >= MISURA_EVENTI_S) concludiMisuraEventi();
 }
 
-function registraEvento(picco) {
+function registraEvento(picco, fineCtx) {
   const e = { t: ev.t, picco, sopra: picco - ev.fondo };
+  if (sent.attiva) sentinellaBreve(ev.inizioCtx, fineCtx, picco, picco - ev.fondo);
   ev.eventi.push(e);
   while (ev.eventi.length && ev.eventi[0].t < ev.t - FONDO_S) ev.eventi.shift();
   if (ev.misura) ev.misura.eventi.push(e);
@@ -674,6 +751,587 @@ async function tieniSchermoAcceso() {
 document.addEventListener('visibilitychange', () => {
   if (ctx && !wakeLock && document.visibilityState === 'visible') tieniSchermoAcceso();
 });
+
+// =====================================================================================
+// --- Sentinella notturna ---
+// Usa il rilevatore della modalità eventi (banda e soglia scelte) per i picchi brevi e, in più,
+// riconosce i suoni continui: la mediana del livello di ogni secondo sopra il fondo per più di 20 s.
+// Ogni evento ha una clip di 5 s (2 prima, 3 dopo) presa da un buffer circolare a 16 kHz mono,
+// classificata con YAMNet e salvata in IndexedDB. Eventi dello stesso tipo a meno di 10 s si raggruppano.
+// =====================================================================================
+const SR_CLIP = 16000, RING_S = 30, PRIMA_S = 2, DOPO_S = 3, CONTINUO_S = 20, RAGGRUPPA_S = 10, MAX_CLIP = 200;
+const BREVE_MAX_S = 5, SECONDI_SOTTO_PER_FINE = 3, PROVA_MS = 2 * 60 * 1000, MAX_RIPRESA_MS = 12 * 3600 * 1000;
+const CHIAVE_SENTINELLA = 'cercaSuoni.sentinella';
+const sent = {
+  attiva: false, sessione: null, timer: [],
+  // buffer circolare
+  ring: null, scritti: 0, tFine: 0, fase: 0, proc: null,
+  // eventi
+  inAttesa: [],        // picchi brevi in attesa che la clip sia completa (3 s dopo l'inizio)
+  gruppi: new Map(),   // gruppi aperti, uno per tipo YAMNet
+  cont: null,          // possibile suono continuo in corso
+  ultimoCont: null,    // ultimo suono continuo concluso (per raggruppare quelli ravvicinati)
+  sec: { l: [], t0: null }, // livelli dei blocchi del secondo in corso
+  conteggio: 0,
+  // interruzioni
+  interr: null, ultimoBlocco: 0, ultimoRicollega: 0,
+  coda: Promise.resolve(), // i salvataggi in IndexedDB avvengono uno alla volta, in ordine
+};
+
+// --- IndexedDB: sessioni (notti), eventi e clip (separate, così la lista si legge senza caricare l'audio) ---
+let dbProm = null;
+function apriDb() {
+  return dbProm ??= new Promise((ok, ko) => {
+    const r = indexedDB.open('cerca-suoni', 1);
+    r.onupgradeneeded = () => {
+      const d = r.result;
+      d.createObjectStore('sessioni', { keyPath: 'id' });
+      d.createObjectStore('eventi', { keyPath: 'id', autoIncrement: true }).createIndex('sessione', 'sessione');
+      d.createObjectStore('clip', { keyPath: 'id' });
+    };
+    r.onsuccess = () => ok(r.result);
+    r.onerror = () => { dbProm = null; ko(r.error); };
+  });
+}
+const esito = r => new Promise((ok, ko) => { r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error); });
+const archivio = async (nome, modo = 'readonly') => (await apriDb()).transaction(nome, modo).objectStore(nome);
+const dbPut = async (n, v) => esito((await archivio(n, 'readwrite')).put(v));
+const dbAdd = async (n, v) => esito((await archivio(n, 'readwrite')).add(v));
+const dbGet = async (n, k) => esito((await archivio(n)).get(k));
+const dbDel = async (n, k) => esito((await archivio(n, 'readwrite')).delete(k));
+const dbTutti = async n => esito((await archivio(n)).getAll());
+const eventiDi = async id => esito((await archivio('eventi')).index('sessione').getAll(id));
+
+function salvaEvento(rec, wav = null) {
+  sent.coda = sent.coda.then(async () => {
+    if (rec.id) await dbPut('eventi', rec); else rec.id = await dbAdd('eventi', rec);
+    if (wav) { await dbPut('clip', { id: rec.id, wav }); await potaClip(); }
+  }).catch(e => console.warn('Sentinella: salvataggio non riuscito', e));
+  return sent.coda;
+}
+// Al massimo MAX_CLIP clip: oltre, si eliminano quelle degli eventi meno intensi (l'evento resta in lista)
+async function potaClip() {
+  const conClip = (await dbTutti('eventi')).filter(e => e.clip);
+  if (conClip.length <= MAX_CLIP) return;
+  conClip.sort((a, b) => a.intensita - b.intensita);
+  for (const e of conClip.slice(0, conClip.length - MAX_CLIP)) {
+    await dbDel('clip', e.id); e.clip = false; await dbPut('eventi', e);
+  }
+}
+
+// --- Buffer circolare: tutto lo spettro fino a 7 kHz, ricampionato a 16 kHz ---
+function creaRegistratore() {
+  if (sent.proc) return;
+  const passaBasso = () => { const b = ctx.createBiquadFilter(); b.type = 'lowpass'; b.frequency.value = 7000; b.Q.value = Math.SQRT1_2; return b; };
+  const a = passaBasso(), b = passaBasso(), proc = ctx.createScriptProcessor(4096, 1, 1), muto = ctx.createGain();
+  muto.gain.value = 0;
+  ingresso.connect(a); a.connect(b); b.connect(proc); proc.connect(muto); muto.connect(ctx.destination);
+  sent.ring = new Float32Array(SR_CLIP * RING_S);
+  // Come per il rilevatore: l'ingresso è stato catturato circa due blocchi prima di playbackTime
+  // (senza questa correzione la clip risultava spostata di ~0,15 s rispetto all'evento)
+  proc.onaudioprocess = e => { if (sent.attiva) bloccoRegistratore(e.inputBuffer.getChannelData(0), e.playbackTime - 2 * e.inputBuffer.duration, e.inputBuffer.duration); };
+  sent.proc = proc;
+}
+
+function bloccoRegistratore(d, t0, durata) {
+  const passo = ctx.sampleRate / SR_CLIP, R = sent.ring, n = d.length;
+  let f = sent.fase; // interpolazione lineare (il passa-basso a 7 kHz evita l'aliasing)
+  while (f < n) { const i = Math.floor(f), k = f - i; R[sent.scritti++ % R.length] = i + 1 < n ? d[i] * (1 - k) + d[i + 1] * k : d[i]; f += passo; }
+  sent.fase = f - n;
+  sent.tFine = t0 + durata; sent.ultimoBlocco = Date.now();
+  if (sent.interr && microfonoOk()) fineInterruzione();
+  // Picchi brevi la cui clip è ormai completa
+  const pronti = sent.inAttesa.filter(e => e.inizio + DOPO_S <= sent.tFine);
+  if (pronti.length) {
+    sent.inAttesa = sent.inAttesa.filter(e => !pronti.includes(e));
+    pronti.sort((a, b) => a.inizio - b.inizio).forEach(processaBreve);
+  }
+  // Gruppi senza nuovi eventi da più di 10 s (più l'attesa della clip): si chiudono e si salvano
+  for (const gr of [...sent.gruppi.values()]) if (sent.tFine - gr.fine > RAGGRUPPA_S + DOPO_S + 0.5) chiudiGruppo(gr);
+}
+
+// Ritaglio dal buffer tra due istanti (tempo dell'AudioContext); la parte non disponibile resta silenziosa
+function estrai(a, b) {
+  const R = sent.ring, n = Math.round((b - a) * SR_CLIP), out = new Float32Array(n);
+  const primo = Math.round(sent.scritti - (sent.tFine - a) * SR_CLIP);
+  for (let k = 0; k < n; k++) { const i = primo + k; if (i >= 0 && i < sent.scritti && i >= sent.scritti - R.length) out[k] = R[i % R.length]; }
+  return out;
+}
+
+// WAV mono 16 bit. La clip è amplificata per l'ascolto (picco a -3 dB, al massimo +40 dB): di notte
+// i suoni sono deboli e altrimenti non si sentirebbero. Il guadagno usato resta registrato.
+function creaWav(campioni) {
+  let picco = 0; for (const x of campioni) picco = Math.max(picco, Math.abs(x));
+  const guadagno = picco > 0 ? Math.min(100, 0.708 / picco) : 1;
+  const n = campioni.length, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+  const scrivi = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  scrivi(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); scrivi(8, 'WAVE'); scrivi(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, SR_CLIP, true);
+  v.setUint32(28, SR_CLIP * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); scrivi(36, 'data'); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, campioni[i] * guadagno)) * 32767, true);
+  return { blob: new Blob([buf], { type: 'audio/wav' }), guadagno: 20 * Math.log10(guadagno) };
+}
+
+// Prima categoria YAMNet su 1 secondo di clip a partire da "da" secondi
+function classifica(clip, da) {
+  const nessuna = { classe: 'Non classificato', pct: null };
+  if (!classificatore) return nessuna;
+  try {
+    const i = Math.max(0, Math.min(clip.length - SR_CLIP, Math.round(da * SR_CLIP)));
+    const r = classificatore.classify(clip.slice(i, i + SR_CLIP), SR_CLIP);
+    const c = [...(r?.[0]?.classifications?.[0]?.categories || [])].sort((a, b) => b.score - a.score)[0];
+    return c ? { classe: c.categoryName, pct: Math.round(c.score * 100) } : nessuna;
+  } catch { return nessuna; }
+}
+
+const oraDi = tCtx => Date.now() - (ctx.currentTime - tCtx) * 1000; // istante reale di un tempo dell'AudioContext
+
+// --- Picchi brevi (dal rilevatore della modalità eventi) ---
+function sentinellaBreve(inizio, fine, picco, sopra) {
+  if (fine - inizio > BREVE_MAX_S) return; // un "picco" così lungo è un suono continuo: lo gestisce l'altro rilevatore
+  const e = { inizio, fine, picco, sopra, fondo: ev.fondo, ora: oraDi(inizio) };
+  if (sent.cont?.confermato) return;            // fa parte del suono continuo in corso
+  if (sent.cont) sent.cont.brevi.push(e);       // in sospeso finché non si sa se il suono è continuo
+  else sent.inAttesa.push(e);
+}
+
+function processaBreve(e) {
+  const clip = estrai(e.inizio - PRIMA_S, e.inizio + DOPO_S);
+  const tipo = classifica(clip, PRIMA_S - 0.3);
+  sent.conteggio++;
+  let gr = sent.gruppi.get(tipo.classe);
+  if (gr && e.inizio - gr.fine > RAGGRUPPA_S) { chiudiGruppo(gr); gr = null; }
+  if (!gr) { gr = { classe: tipo.classe, inizio: e.inizio, ora: e.ora, fine: e.fine, conteggio: 0, picco: -Infinity }; sent.gruppi.set(tipo.classe, gr); }
+  gr.conteggio++;
+  gr.fine = Math.max(gr.fine, e.fine);
+  if (e.inizio < gr.inizio) { gr.inizio = e.inizio; gr.ora = e.ora; }
+  // Il gruppo tiene la clip dell'evento più intenso
+  if (e.picco > gr.picco) Object.assign(gr, { picco: e.picco, sopra: e.sopra, fondo: e.fondo, pct: tipo.pct, clip });
+  aggiornaInfo();
+}
+
+function chiudiGruppo(gr) {
+  sent.gruppi.delete(gr.classe);
+  const { blob, guadagno } = creaWav(gr.clip);
+  salvaEvento({
+    tipo: 'evento', continuo: false, sessione: sent.sessione.id, t: gr.ora, durata: gr.fine - gr.inizio,
+    intensita: gr.picco, sopra: gr.sopra, fondo: gr.fondo, classe: gr.classe, pct: gr.pct,
+    conteggio: gr.conteggio, clip: true, guadagno,
+  }, blob);
+}
+
+// --- Suoni continui: mediana di ogni secondo (i picchi brevi non la spostano) ---
+function sentinellaLivello(L, t, durata) {
+  const s = sent.sec;
+  if (s.t0 === null) s.t0 = t;
+  s.l.push(L);
+  if (t + durata - s.t0 >= 1) {
+    const ord = s.l.sort((a, b) => a - b), m = ord[ord.length >> 1];
+    valutaSecondo(m, s.t0, t + durata);
+    s.l = []; s.t0 = null;
+  }
+}
+
+function valutaSecondo(m, t0, t1) {
+  const soglia = +$('eventiSoglia').value, c = sent.cont;
+  if (!c) {
+    if (m >= ev.fondo + soglia)
+      sent.cont = { inizio: t0, ora: oraDi(t0), fondo: ev.fondo, e: 10 ** (m / 10), n: 1, picco: m, sotto: 0, ultimoSopra: t1, brevi: [], confermato: false };
+    return;
+  }
+  if (m >= c.fondo + soglia / 2) { c.sotto = 0; c.ultimoSopra = t1; c.e += 10 ** (m / 10); c.n++; c.picco = Math.max(c.picco, m); }
+  else if (++c.sotto >= SECONDI_SOTTO_PER_FINE) { chiudiContinuo(); return; }
+  if (!c.confermato && c.ultimoSopra - c.inizio >= CONTINUO_S) confermaContinuo(c);
+  else if (c.confermato && t1 - c.salvato >= 60) aggiornaContinuo(c); // salvataggio periodico dei suoni lunghi
+}
+
+function confermaContinuo(c) {
+  c.confermato = true; c.brevi = []; sent.conteggio++;
+  const tipo = classifica(estrai(sent.tFine - 1, sent.tFine), 0); // l'ultimo secondo: il suono è sicuramente in corso
+  const u = sent.ultimoCont;
+  let wav = null;
+  if (u && u.rec.classe === tipo.classe && c.inizio - u.fine <= RAGGRUPPA_S) {
+    // Stesso tipo, ripreso entro 10 s: continua l'evento precedente
+    c.rec = u.rec; c.rec.conteggio++; c.inizioRec = u.inizioRec;
+    c.e += u.e; c.n += u.n; c.picco = Math.max(c.picco, u.picco);
+  } else {
+    c.inizioRec = c.inizio;
+    const clip = creaWav(estrai(c.inizio - PRIMA_S, c.inizio + DOPO_S));
+    c.rec = { tipo: 'evento', continuo: true, sessione: sent.sessione.id, t: c.ora, classe: tipo.classe, pct: tipo.pct,
+      fondo: c.fondo, conteggio: 1, clip: true, guadagno: clip.guadagno };
+    wav = clip.blob;
+  }
+  aggiornaContinuo(c, wav);
+  aggiornaInfo();
+}
+
+function aggiornaContinuo(c, wav = null) {
+  const r = c.rec, media = 10 * Math.log10(c.e / c.n);
+  Object.assign(r, { durata: c.ultimoSopra - c.inizioRec, intensita: media, picco: c.picco, sopra: media - c.fondo });
+  c.salvato = sent.tFine;
+  salvaEvento(r, wav);
+}
+
+function chiudiContinuo() {
+  const c = sent.cont; sent.cont = null;
+  if (!c) return;
+  if (c.confermato) {
+    aggiornaContinuo(c);
+    sent.ultimoCont = { rec: c.rec, fine: c.ultimoSopra, inizioRec: c.inizioRec, e: c.e, n: c.n, picco: c.picco };
+  } else sent.inAttesa.push(...c.brevi); // non era continuo: i picchi trattenuti tornano normali
+}
+
+// --- Interruzioni del microfono ---
+function microfonoOk() { return !!ctx && ctx.state === 'running' && traccia?.readyState === 'live' && !traccia.muted; }
+function motivoInterruzione() {
+  if (!ctx) return 'microfono non attivo';
+  if (traccia?.readyState !== 'live') return 'microfono chiuso dal sistema';
+  if (traccia.muted) return 'microfono occupato (es. chiamata)';
+  if (ctx.state !== 'running') return 'audio sospeso dal sistema';
+  return 'audio fermo';
+}
+function inizioInterruzione(motivo, da = Date.now()) {
+  if (!sent.attiva || sent.interr) return;
+  sent.interr = { inizio: da, motivo };
+  ev.inEvento = false; sent.sec = { l: [], t0: null };
+  aggiornaInfo();
+}
+function fineInterruzione() {
+  const i = sent.interr; if (!i) return;
+  sent.interr = null;
+  salvaEvento({ tipo: 'interruzione', sessione: sent.sessione.id, t: i.inizio, durata: (Date.now() - i.inizio) / 1000, motivo: i.motivo });
+  aggiornaInfo();
+}
+// Chiamata ogni 2 s e a ogni cambio di stato del microfono o dell'audio
+function controllaMicrofono() {
+  if (!sent.attiva) return;
+  const fermo = Date.now() - sent.ultimoBlocco > 5000;
+  if (!microfonoOk() || fermo) {
+    inizioInterruzione(microfonoOk() ? 'audio fermo' : motivoInterruzione());
+    riprendiAudio();
+  }
+}
+async function riprendiAudio() {
+  if (!ctx) { if (await avviaAscolto()) { creaRegistratore(); sent.ultimoBlocco = Date.now(); } return; }
+  // Senza un tocco recente resume() può restare in attesa a lungo: non lo aspettiamo
+  if (ctx.state === 'suspended' || ctx.state === 'interrupted') ctx.resume().catch(() => {});
+  // Microfono chiuso, oppure audio fermo da più di 10 s: se ne chiede uno nuovo (al massimo ogni 10 s)
+  const morto = traccia?.readyState !== 'live', fermoDaMolto = Date.now() - sent.ultimoBlocco > 10000;
+  if ((morto || fermoDaMolto) && !traccia?.muted && Date.now() - sent.ultimoRicollega > 10000) {
+    sent.ultimoRicollega = Date.now();
+    try { await collegaMicrofono(); } catch { /* riprova al prossimo controllo */ }
+  }
+}
+
+// --- Avvio e arresto ---
+async function controllaCarica() {
+  try {
+    if (!navigator.getBattery) return true;
+    const b = await navigator.getBattery();
+    if (b.charging) return true;
+    return confirm(`Il telefono non è in carica (batteria al ${Math.round(b.level * 100)}%). Con lo schermo acceso tutta la notte si può scaricare.\n\nAvviare comunque?`);
+  } catch { return true; }
+}
+
+function descriviImpostazioni() {
+  return `Banda ${$('fmin').value}–${$('fmax').value} Hz, soglia ${$('eventiSoglia').value} dB sopra il fondo`;
+}
+function mostraImpostazioni() {
+  $('sentinellaImpostazioni').textContent = descriviImpostazioni() + ' (la banda si sceglie in alto, la soglia nella modalità eventi).';
+}
+for (const id of ['preset', 'fmin', 'fmax', 'eventiSoglia']) { $(id).addEventListener('input', mostraImpostazioni); $(id).addEventListener('change', mostraImpostazioni); }
+mostraImpostazioni();
+
+// sessione/interruzioneDa: per riprendere una notte dopo che l'app è stata chiusa
+async function avviaSentinella({ prova = false, sessione = null, interruzioneDa = null } = {}) {
+  if (sent.attiva) return;
+  if (!sessione && !(await controllaCarica())) return;
+  const pronto = await avviaAscolto();
+  if (!pronto && !sessione) { $('sentinellaStato').textContent = 'Serve il microfono per la sentinella.'; return; }
+  if (pronto) creaRegistratore();
+  navigator.storage?.persist?.().catch(() => {}); // chiede di non cancellare le clip se lo spazio scarseggia
+  if (!sessione) {
+    sessione = { id: Date.now(), inizio: Date.now(), fine: null, prova, banda: `${$('fmin').value}–${$('fmax').value} Hz`,
+      soglia: +$('eventiSoglia').value, preset: $('preset').selectedOptions[0].textContent };
+    await dbPut('sessioni', sessione);
+  }
+  Object.assign(sent, {
+    attiva: true, sessione, inAttesa: [], gruppi: new Map(), cont: null, ultimoCont: null, sec: { l: [], t0: null },
+    conteggio: 0, interr: null, ultimoBlocco: Date.now(), ultimoRicollega: 0, scritti: 0, fase: 0,
+  });
+  if (sent.ring) sent.ring.fill(0);
+  ev.inEvento = false;
+  if (interruzioneDa) sent.interr = { inizio: interruzioneDa, motivo: 'app chiusa dal sistema o ricaricata' };
+  else if (!pronto) inizioInterruzione(motivoInterruzione());
+  $('sentinella').hidden = false;
+  if (!wakeLock) tieniSchermoAcceso();
+  battito();
+  sent.timer = [setInterval(aggiornaOrologio, 1000), setInterval(controllaMicrofono, 2000), setInterval(battito, 10000), setInterval(spostaOrologio, 60000)];
+  aggiornaOrologio();
+}
+
+// Ogni 10 s: se il sistema chiude l'app, alla riapertura si sa da quando non ascoltava
+function battito() {
+  if (sent.attiva) localStorage.setItem(CHIAVE_SENTINELLA, JSON.stringify({ sessione: sent.sessione.id, ultimo: Date.now() }));
+}
+
+async function fermaSentinella() {
+  if (!sent.attiva) return;
+  // Chiude ciò che è in sospeso: suono continuo, picchi in attesa di clip, gruppi aperti, interruzione
+  chiudiContinuo();
+  sent.inAttesa.sort((a, b) => a.inizio - b.inizio).forEach(processaBreve); sent.inAttesa = [];
+  for (const gr of [...sent.gruppi.values()]) chiudiGruppo(gr);
+  fineInterruzione();
+  sent.attiva = false;
+  sent.timer.forEach(clearInterval); sent.timer = [];
+  localStorage.removeItem(CHIAVE_SENTINELLA);
+  sent.sessione.fine = Date.now();
+  sent.coda = sent.coda.then(() => dbPut('sessioni', sent.sessione)).catch(e => console.warn(e));
+  await sent.coda;
+  $('sentinella').hidden = true;
+  if (ctx && disegnoFermo) { disegnoFermo = false; requestAnimationFrame(disegna); }
+  await mostraRapporto(sent.sessione.id);
+  $('cardSentinella').scrollIntoView({ block: 'start' });
+}
+
+// --- Schermata nera: orologio tenue, tocca due volte per uscire ---
+const due = n => String(n).padStart(2, '0');
+function aggiornaOrologio() {
+  if (!sent.attiva) return;
+  const ora = new Date();
+  $('orologio').textContent = `${due(ora.getHours())}:${due(ora.getMinutes())}`;
+  if (sent.sessione.prova && Date.now() - sent.sessione.inizio >= PROVA_MS) { fermaSentinella(); return; }
+  aggiornaInfo();
+}
+function aggiornaInfo() {
+  if (!sent.attiva) return;
+  const info = $('sentinellaInfo');
+  if (sent.interr) {
+    info.textContent = `Ascolto interrotto (${sent.interr.motivo}). Tocca lo schermo per riprendere.`;
+    info.classList.add('vivo'); return;
+  }
+  const n = `${sent.conteggio} ${sent.conteggio === 1 ? 'evento' : 'eventi'}`;
+  if (sent.sessione.prova) {
+    const resta = Math.max(0, Math.ceil((PROVA_MS - (Date.now() - sent.sessione.inizio)) / 1000));
+    info.textContent = `Prova rapida · ${Math.floor(resta / 60)}:${due(resta % 60)} · ${n} · tocca due volte per uscire`;
+  } else info.textContent = `Sentinella attiva · ${n} · tocca due volte per uscire`;
+  if (!info.dataset.tocco) info.classList.remove('vivo');
+}
+// Spostamento leggero dell'orologio ogni minuto, per non segnare lo schermo
+function spostaOrologio() { $('orologio').style.transform = `translate(${Math.round(Math.random() * 16 - 8)}vw,${Math.round(Math.random() * 16 - 8)}vh)`; }
+
+let ultimoTocco = 0;
+$('sentinella').addEventListener('pointerup', () => {
+  const ora = Date.now();
+  if (ora - ultimoTocco < 450) { ultimoTocco = 0; fermaSentinella(); return; }
+  ultimoTocco = ora;
+  // Un tocco riprende l'audio se il sistema l'ha sospeso (alcuni browser lo permettono solo dopo un tocco)
+  if (!microfonoOk()) { ctx?.resume().catch(() => {}); riprendiAudio(); }
+  const info = $('sentinellaInfo');
+  info.classList.add('vivo'); info.dataset.tocco = '1';
+  clearTimeout(info.timer);
+  info.timer = setTimeout(() => { delete info.dataset.tocco; aggiornaInfo(); }, 2500);
+});
+$('sentinellaEsci').onclick = () => fermaSentinella();
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && sent.attiva) fermaSentinella(); });
+
+$('sentinellaAvvia').onclick = () => avviaSentinella();
+$('sentinellaProva').onclick = () => avviaSentinella({ prova: true });
+
+// Riapertura dopo che il sistema ha chiuso l'app durante la notte: si registra l'interruzione e si riprende
+async function riprendiDopoChiusura() {
+  let st = null;
+  try { st = JSON.parse(localStorage.getItem(CHIAVE_SENTINELLA)); } catch {}
+  if (!st?.sessione) return false;
+  localStorage.removeItem(CHIAVE_SENTINELLA);
+  const sess = await dbGet('sessioni', st.sessione).catch(() => null);
+  if (!sess) return false;
+  const ultimo = st.ultimo || sess.inizio;
+  if (sess.prova || Date.now() - ultimo > MAX_RIPRESA_MS) {
+    // Prova rapida o notte ormai finita: si chiude la sessione dove si era fermata
+    await dbAdd('eventi', { tipo: 'interruzione', sessione: sess.id, t: ultimo, durata: (Date.now() - ultimo) / 1000, motivo: 'app chiusa dal sistema o ricaricata' });
+    sess.fine = Date.now(); await dbPut('sessioni', sess);
+    return false;
+  }
+  await avviaSentinella({ sessione: sess, interruzioneDa: ultimo });
+  return true;
+}
+
+// --- Rapporto della notte ---
+const NOMI_IT = {
+  'Tick': 'ticchettio', 'Tick-tock': 'tic-tac', 'Clock': 'orologio', 'Clicking': 'clic', 'Knock': 'colpo', 'Tap': 'colpetto',
+  'Creak': 'scricchiolio', 'Crack': 'schiocco', 'Squeak': 'cigolio', 'Wood': 'legno', 'Scratch': 'graffio', 'Rustle': 'fruscio',
+  'Drip': 'goccia', 'Water': 'acqua', 'Water tap, faucet': 'rubinetto', 'Pour': 'versamento', 'Trickle, dribble': 'gocciolio',
+  'Liquid': 'liquido', 'Splash, splatter': 'schizzo', 'Toilet flush': 'sciacquone', 'Fill (with liquid)': 'riempimento',
+  'Rain': 'pioggia', 'Raindrop': 'gocce di pioggia', 'Wind': 'vento', 'Thunder': 'tuono',
+  'Speech': 'voce', 'Snoring': 'russare', 'Cough': 'tosse', 'Breathing': 'respiro', 'Footsteps': 'passi', 'Door': 'porta',
+  'Dog': 'cane', 'Bark': 'abbaio', 'Cat': 'gatto', 'Meow': 'miagolio', 'Purr': 'fusa', 'Bird': 'uccello', 'Owl': 'gufo',
+  'Insect': 'insetto', 'Cricket': 'grillo', 'Mosquito': 'zanzara', 'Fly, housefly': 'mosca', 'Bee, wasp, etc.': 'ape o vespa',
+  'Buzz': 'ronzio', 'Hum': 'ronzio', 'Mains hum': 'ronzio elettrico', 'Rodents, rats, mice': 'roditori', 'Mouse': 'topo',
+  'Mechanisms': 'meccanismo', 'Refrigerator': 'frigorifero', 'Air conditioning': 'condizionatore', 'Engine': 'motore',
+  'Vehicle': 'veicolo', 'Car': 'auto', 'Music': 'musica', 'Silence': 'silenzio', 'Inside, small room': 'ambiente (stanza)',
+  'White noise': 'rumore', 'Pink noise': 'rumore', 'Noise': 'rumore', 'Static': 'fruscio elettrico', 'Sine wave': 'tono puro',
+  'Beep, bleep': 'bip', 'Alarm': 'allarme', 'Telephone': 'telefono', 'Television': 'televisione', 'Non classificato': 'non classificato',
+};
+const nomeTipo = c => NOMI_IT[c] || c;
+const virgola = (x, d = 1) => x.toFixed(d).replace('.', ',');
+function fmtDurata(s) {
+  if (s < 10) return virgola(s) + ' s';
+  if (s < 60) return Math.round(s) + ' s';
+  if (s < 3600) { const m = Math.floor(s / 60), r = Math.floor(s % 60); return `${m} min${r ? ' ' + r + ' s' : ''}`; }
+  return `${Math.floor(s / 3600)} h ${due(Math.floor(s % 3600 / 60))} min`;
+}
+const fmtOra = t => new Date(t).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const fmtData = t => new Date(t).toLocaleString('it-IT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+
+function titoloVoce(r) {
+  if (r.tipo === 'interruzione') return `⚠ Interruzione: ${r.motivo}`;
+  return nomeTipo(r.classe) + (r.conteggio > 1 ? ` ×${r.conteggio}` : '') + (r.continuo ? ' (continuo)' : '');
+}
+function dettagliVoce(r) {
+  if (r.tipo === 'interruzione') return `non ha ascoltato per ${fmtDurata(r.durata)}`;
+  return `${r.classe}${r.pct != null ? ' ' + r.pct + '%' : ''} · durata ${fmtDurata(r.durata)} · ` +
+    `${r.continuo ? 'livello medio' : 'picco'} ${virgola(r.intensita)} dB (+${virgola(r.sopra)} sul fondo)`;
+}
+
+// Colonne del grafico: per ora; se la sessione dura meno di un'ora (es. prova rapida), per minuto
+function colonne(sess, voci) {
+  const fine = sess.fine || Date.now(), perMinuto = fine - sess.inizio <= 3600e3, passo = perMinuto ? 60e3 : 3600e3;
+  const d = new Date(sess.inizio); if (perMinuto) d.setSeconds(0, 0); else d.setMinutes(0, 0, 0);
+  const base = d.getTime(), n = Math.max(1, Math.floor((fine - base) / passo) + 1);
+  const cols = Array.from({ length: n }, (_, i) => ({ t: base + i * passo, n: 0, interrotta: false }));
+  const indice = t => Math.max(0, Math.min(n - 1, Math.floor((t - base) / passo)));
+  for (const r of voci) {
+    if (r.tipo === 'evento') cols[indice(r.t)].n += r.conteggio;
+    else for (let i = indice(r.t); i <= indice(r.t + r.durata * 1000); i++) cols[i].interrotta = true;
+  }
+  const etichetta = t => { const x = new Date(t); return perMinuto ? `${due(x.getHours())}:${due(x.getMinutes())}` : due(x.getHours()); };
+  return { cols, perMinuto, etichetta };
+}
+
+const rapporto = { sessione: null, voci: [] };
+async function mostraRapporto(id = null) {
+  let sessioni;
+  try { sessioni = (await dbTutti('sessioni')).sort((a, b) => b.inizio - a.inizio); }
+  catch (e) { $('rapportoTesta').textContent = 'Archivio non disponibile: ' + e.message; return; }
+  $('notti').replaceChildren(...sessioni.map(s => new Option(
+    `${s.prova ? 'Prova rapida' : 'Notte'} del ${fmtData(s.inizio)}${s.fine ? ' – ' + new Date(s.fine).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' }) : ''}`, s.id)));
+  const sess = sessioni.find(s => s.id === id) || sessioni[0] || null;
+  rapporto.sessione = sess;
+  for (const b of ['notti', 'copiaRapporto', 'cancellaNotte']) $(b).disabled = !sess;
+  if (!sess) {
+    $('rapportoTesta').textContent = 'Nessuna notte registrata. Avvia la sentinella o fai una prova rapida.';
+    $('grafico').replaceChildren(); $('graficoLegenda').textContent = ''; $('rapporto').replaceChildren(); rapporto.voci = [];
+    return;
+  }
+  $('notti').value = sess.id;
+  const voci = (await eventiDi(sess.id)).sort((a, b) => a.t - b.t);
+  rapporto.voci = voci;
+  const eventi = voci.filter(r => r.tipo === 'evento'), totale = eventi.reduce((s, r) => s + r.conteggio, 0);
+  const interruzioni = voci.length - eventi.length;
+  $('rapportoTesta').textContent =
+    `${fmtData(sess.inizio)} → ${sess.fine ? fmtData(sess.fine) : 'in corso'} (${fmtDurata(((sess.fine || Date.now()) - sess.inizio) / 1000)}) · ` +
+    `${sess.banda}, soglia ${sess.soglia} dB · ${totale} ${totale === 1 ? 'evento' : 'eventi'}` +
+    (interruzioni ? ` · ${interruzioni} ${interruzioni === 1 ? 'interruzione' : 'interruzioni'}` : '');
+
+  // Grafico a barre
+  const { cols, perMinuto, etichetta } = colonne(sess, voci);
+  const max = Math.max(1, ...cols.map(c => c.n)), ogni = Math.ceil(cols.length / 12);
+  $('grafico').replaceChildren(...cols.map((c, i) => {
+    const col = document.createElement('div'); col.className = 'col' + (c.interrotta ? ' interrotta' : '');
+    col.title = `${etichetta(c.t)}: ${c.n} eventi${c.interrotta ? ' (ascolto interrotto)' : ''}`;
+    const n = document.createElement('div'); n.className = 'n'; n.textContent = c.n || '';
+    const area = document.createElement('div'); area.className = 'area';
+    const bar = document.createElement('div'); bar.className = 'bar'; bar.style.height = (c.n / max * 100) + '%';
+    const h = document.createElement('div'); h.className = 'h'; h.textContent = i % ogni ? '' : etichetta(c.t);
+    area.append(bar); col.append(n, area, h); return col;
+  }));
+  $('grafico').setAttribute('aria-label', `Eventi per ${perMinuto ? 'minuto' : 'ora'}: ` + cols.map(c => `${etichetta(c.t)} ${c.n}`).join(', '));
+  $('graficoLegenda').textContent = `Eventi per ${perMinuto ? 'minuto' : 'ora'}` + (cols.some(c => c.interrotta) ? '; le colonne a righe rosse hanno avuto interruzioni.' : '.');
+
+  // Lista
+  $('rapporto').replaceChildren(...(voci.length ? voci.map(voceRapporto) : [Object.assign(document.createElement('li'), { className: 'dim', textContent: 'Nessun evento registrato.' })]));
+}
+
+function voceRapporto(r) {
+  const li = document.createElement('li');
+  if (r.tipo === 'interruzione') li.className = 'interruzione';
+  const tit = document.createElement('div'), ora = document.createElement('b');
+  ora.textContent = fmtOra(r.t) + ' '; tit.append(ora, titoloVoce(r));
+  const det = document.createElement('div'); det.className = 'dim'; det.textContent = dettagliVoce(r);
+  li.append(tit, det);
+  if (r.tipo === 'evento') {
+    const riga = document.createElement('div'); riga.className = 'riga'; riga.style.marginTop = '4px';
+    if (r.clip) {
+      const play = document.createElement('button'); play.textContent = '▶';
+      play.setAttribute('aria-label', `Ascolta la clip delle ${fmtOra(r.t)}`);
+      play.onclick = () => ascoltaClip(r, play);
+      const salva = document.createElement('button'); salva.textContent = 'Salva clip';
+      salva.onclick = () => salvaClip(r);
+      riga.append(play, salva);
+    } else riga.append(Object.assign(document.createElement('span'), { className: 'dim', textContent: `Clip eliminata (si tengono le ${MAX_CLIP} più intense).` }));
+    li.append(riga);
+  }
+  return li;
+}
+
+let inAscolto = null;
+function fermaAscolto() {
+  if (!inAscolto) return;
+  inAscolto.audio.pause(); inAscolto.btn.textContent = '▶'; URL.revokeObjectURL(inAscolto.url); inAscolto = null;
+}
+async function ascoltaClip(r, btn) {
+  const stesso = inAscolto?.r === r;
+  fermaAscolto();
+  if (stesso) return;
+  const c = await dbGet('clip', r.id);
+  if (!c) { btn.textContent = 'Clip non disponibile'; btn.disabled = true; return; }
+  const url = URL.createObjectURL(c.wav), audio = new Audio(url);
+  inAscolto = { audio, btn, r, url };
+  btn.textContent = '■';
+  sospendiMisure((PRIMA_S + DOPO_S) * 1000); // il microfono sente la riproduzione: non deve falsare le misure
+  audio.onended = fermaAscolto;
+  audio.play().catch(() => fermaAscolto());
+}
+function nomeFileClip(r) {
+  const d = new Date(r.t), tipo = nomeTipo(r.classe).toLowerCase().replace(/[^a-z0-9àèéìòù]+/g, '-').replace(/^-|-$/g, '');
+  return `cerca-suoni-${d.getFullYear()}-${due(d.getMonth() + 1)}-${due(d.getDate())}-${due(d.getHours())}${due(d.getMinutes())}${due(d.getSeconds())}-${tipo}.wav`;
+}
+async function salvaClip(r) {
+  const c = await dbGet('clip', r.id); if (!c) return;
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(c.wav); a.download = nomeFileClip(r);
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
+$('notti').onchange = () => mostraRapporto(+$('notti').value);
+$('copiaRapporto').onclick = async () => {
+  const s = rapporto.sessione; if (!s) return;
+  const { cols, perMinuto, etichetta } = colonne(s, rapporto.voci);
+  const righe = [
+    `Cerca Suoni — Rapporto ${s.prova ? 'della prova rapida' : 'della notte'}`,
+    $('rapportoTesta').textContent,
+    `Eventi per ${perMinuto ? 'minuto' : 'ora'}: ` + cols.map(c => `${etichetta(c.t)} ${c.n}${c.interrotta ? '*' : ''}`).join(' · ') +
+      (cols.some(c => c.interrotta) ? ' (* = ascolto interrotto)' : ''),
+    '',
+    ...rapporto.voci.map((r, i) => `${i + 1}. ${fmtOra(r.t)} ${titoloVoce(r)} — ${dettagliVoce(r)}`),
+  ];
+  try { await navigator.clipboard.writeText(righe.join('\n')); $('copiaRapporto').textContent = 'Copiato ✓'; }
+  catch { $('copiaRapporto').textContent = 'Copia non riuscita'; }
+  setTimeout(() => $('copiaRapporto').textContent = 'Copia rapporto', 2000);
+};
+$('cancellaNotte').onclick = async () => {
+  const s = rapporto.sessione; if (!s) return;
+  if (!confirm(`Cancellare ${s.prova ? 'questa prova rapida' : 'questa notte'} con tutti i suoi eventi e le clip?`)) return;
+  fermaAscolto();
+  for (const r of await eventiDi(s.id)) { await dbDel('clip', r.id); await dbDel('eventi', r.id); }
+  await dbDel('sessioni', s.id);
+  mostraRapporto();
+};
+
+if ('indexedDB' in window) riprendiDopoChiusura().catch(() => false).then(() => mostraRapporto());
+else { $('rapportoTesta').textContent = 'Questo browser non può salvare gli eventi (IndexedDB non disponibile).'; ['sentinellaAvvia', 'sentinellaProva'].forEach(b => $(b).disabled = true); }
 
 // --- Pulizia dei resti della sezione Mappa (v8, rimossa) ---
 localStorage.removeItem('cercaSuoni.mappa');

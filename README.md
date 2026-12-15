@@ -2,6 +2,8 @@
 
 App web per trovare la sorgente di un suono (api, gocciolamenti, motori, scricchiolii) misurando il livello con il microfono e riconoscendo il tipo di suono con YAMNet.
 
+La **sentinella notturna** ascolta tutta la notte a schermo nero e salva ogni evento (picchi e suoni continui) con una clip WAV di 5 secondi nel telefono (IndexedDB); al mattino il rapporto mostra gli eventi per ora e permette di riascoltarli.
+
 Aperta da HTTPS (es. GitHub Pages) è una **PWA**: su Android, Chrome propone "Installa app". Dopo la prima apertura con internet funziona offline, compreso il modello di riconoscimento.
 
 - `index.html` – l'app
