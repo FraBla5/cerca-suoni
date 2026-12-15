@@ -40,7 +40,7 @@ ol{padding-left:22px;margin:6px 0}li{margin:4px 0}
 @keyframes tieni{0%{opacity:1}5%{opacity:.35}10%,90%{opacity:1}100%{opacity:0}}
 #punti li{cursor:pointer}#punti li .auto{color:var(--dim);font-size:13px;font-weight:400}
 #autoSoglia{width:100%;padding:0;border:0;background:none;accent-color:var(--acc)}
-#insettiOra{font-weight:600}#insettiOra.insetto,li.insetto{background:var(--acc);color:#111;border-radius:6px;padding:2px 6px;font-weight:800}
+#categoriaOra{font-weight:600}#categoriaOra.rilevato,li.rilevato{background:var(--acc);color:#111;border-radius:6px;padding:2px 6px;font-weight:800}
 </style>
 </head>
 <body>
@@ -56,7 +56,9 @@ ol{padding-left:22px;margin:6px 0}li{margin:4px 0}
 <div class="card">
   <label for="preset">Cosa stai cercando?</label>
   <select id="preset" style="width:100%;margin-top:6px">
-    <option value="200,500">Api / ronzio (200–500 Hz)</option>
+    <option value="200,500" data-categoria="insetti">Api / ronzio (200–500 Hz)</option>
+    <option value="300,4000" data-categoria="cane">Cane (abbaio) (300–4000 Hz)</option>
+    <option value="400,3000" data-categoria="gatto">Gatto (miagolio) (400–3000 Hz)</option>
     <option value="50,300">Motori, pompe, vibrazioni (50–300 Hz)</option>
     <option value="1000,4000">Gocciolamento, acqua (1–4 kHz)</option>
     <option value="2000,8000">Scricchiolii, crepe (2–8 kHz)</option>
@@ -85,11 +87,16 @@ ol{padding-left:22px;margin:6px 0}li{margin:4px 0}
   <h2 style="margin-top:0">Che suono è?</h2>
   <ol id="classi"><li class="dim">In attesa…</li></ol>
   <p class="dim">Riconoscimento con YAMNet (nomi in inglese, es. "Bee, wasp, etc.", "Drip", "Creak").</p>
-  <label class="interruttore"><input type="checkbox" id="avvisoInsetti" checked> Avviso api/insetti (vibrazione)</label>
-  <p id="insettiOra" style="margin:4px 0">Insetti nell'ultimo secondo: --</p>
+  <label class="interruttore"><input type="checkbox" id="avvisoCategoria" checked> Avviso (vibrazione) per:</label>
+  <select id="categoria" style="width:100%" aria-label="Categoria dell'avviso">
+    <option value="insetti">Insetti</option>
+    <option value="cane">Cane</option>
+    <option value="gatto">Gatto</option>
+  </select>
+  <p id="categoriaOra" style="margin:8px 0 4px">Insetti nell'ultimo secondo: --</p>
   <label for="soglia" class="dim">Soglia avviso: <b id="sogliaVal">15%</b></label>
   <input type="range" id="soglia" min="5" max="50" step="1" value="15">
-  <p class="dim">Considera: Bee/wasp, Insect, Buzz, Fly, Mosquito, Cricket.</p>
+  <p class="dim" id="considera"></p>
   <button id="provaVibrazione">Prova vibrazione</button>
   <p class="dim" id="esitoVibrazione"></p>
 </div>
@@ -117,9 +124,15 @@ ol{padding-left:22px;margin:6px 0}li{margin:4px 0}
 const $ = id => document.getElementById(id);
 let ctx, an, fbuf, bbuf, livello = null, massimo = -Infinity, punti = [], classificatore = null;
 let misura = null; // misura in corso: { inizio, campioni[], nome, banda }
-const DURATA_MISURA = 3000, CHIAVE_PUNTI = 'cercaSuoni.punti', CHIAVE_AVVISO = 'cercaSuoni.avvisoInsetti', CHIAVE_SOGLIA = 'cercaSuoni.sogliaInsetti', CHIAVE_SONORO = 'cercaSuoni.avvisoSonoro', CHIAVE_LETTERA = 'cercaSuoni.prossimaLettera', CHIAVE_AUTO_SOGLIA = 'cercaSuoni.autoSoglia';
+const DURATA_MISURA = 3000, CHIAVE_PUNTI = 'cercaSuoni.punti', CHIAVE_AVVISO = 'cercaSuoni.avvisoInsetti', CHIAVE_SOGLIA = 'cercaSuoni.sogliaInsetti', CHIAVE_SONORO = 'cercaSuoni.avvisoSonoro', CHIAVE_LETTERA = 'cercaSuoni.prossimaLettera', CHIAVE_AUTO_SOGLIA = 'cercaSuoni.autoSoglia', CHIAVE_CATEGORIA = 'cercaSuoni.categoria';
+// (le chiavi "avvisoInsetti" e "sogliaInsetti" mantengono il vecchio nome per non perdere le impostazioni salvate)
 
-$('preset').onchange = () => { const [a,b] = $('preset').value.split(','); $('fmin').value = a; $('fmax').value = b; massimo = -Infinity; svuotaFinestraAuto(); };
+$('preset').onchange = () => {
+  const [a,b] = $('preset').value.split(','); $('fmin').value = a; $('fmax').value = b; massimo = -Infinity; svuotaFinestraAuto();
+  // I preset di animali/insetti selezionano anche la categoria dell'avviso corrispondente
+  const cat = $('preset').selectedOptions[0].dataset.categoria;
+  if (cat) { $('categoria').value = cat; cambiaCategoria(); }
+};
 $('fmin').oninput = $('fmax').oninput = () => svuotaFinestraAuto();
 $('azzera').onclick = () => { massimo = -Infinity; };
 
@@ -189,15 +202,34 @@ async function avviaClassificatore(src) {
   } catch (e) { $('classi').innerHTML = '<li class="dim">Riconoscimento non disponibile: ' + e.message + '</li>'; }
 }
 
-// --- Avviso api/insetti ---
-const INSETTI = ['Bee, wasp, etc.', 'Insect', 'Buzz', 'Fly, housefly', 'Mosquito', 'Cricket'];
+// --- Avviso per categoria (insetti, cane, gatto) ---
+// Nomi esatti delle classi YAMNet considerate per ogni categoria
+const CATEGORIE = {
+  insetti: { nome: 'Insetti', classi: ['Bee, wasp, etc.', 'Insect', 'Buzz', 'Fly, housefly', 'Mosquito', 'Cricket'] },
+  cane:    { nome: 'Cane',    classi: ['Dog', 'Bark', 'Bow-wow', 'Howl', 'Growling'] },
+  gatto:   { nome: 'Gatto',   classi: ['Cat', 'Meow', 'Purr', 'Hiss'] },
+};
 const SOGLIA_PREDEFINITA = 15; // percentuale
 let ultimaVibrazione = 0;
-$('avvisoInsetti').checked = localStorage.getItem(CHIAVE_AVVISO) !== 'no';
-$('avvisoInsetti').onchange = () => {
-  localStorage.setItem(CHIAVE_AVVISO, $('avvisoInsetti').checked ? 'si' : 'no');
-  if (!$('avvisoInsetti').checked) { $('cardClassi').classList.remove('allerta'); $('insettiOra').classList.remove('insetto'); }
+const categoria = () => CATEGORIE[$('categoria').value] || CATEGORIE.insetti;
+const togliEvidenza = () => { $('cardClassi').classList.remove('allerta'); $('categoriaOra').classList.remove('rilevato'); };
+
+$('avvisoCategoria').checked = localStorage.getItem(CHIAVE_AVVISO) !== 'no';
+$('avvisoCategoria').onchange = () => {
+  localStorage.setItem(CHIAVE_AVVISO, $('avvisoCategoria').checked ? 'si' : 'no');
+  if (!$('avvisoCategoria').checked) togliEvidenza();
 };
+
+function cambiaCategoria() {
+  localStorage.setItem(CHIAVE_CATEGORIA, $('categoria').value);
+  const c = categoria();
+  $('considera').textContent = 'Considera: ' + c.classi.join(' · '); // alcuni nomi contengono virgole
+  $('categoriaOra').textContent = `${c.nome} nell'ultimo secondo: --`;
+  togliEvidenza(); ultimaVibrazione = 0;
+}
+$('categoria').value = CATEGORIE[localStorage.getItem(CHIAVE_CATEGORIA)] ? localStorage.getItem(CHIAVE_CATEGORIA) : 'insetti';
+$('categoria').onchange = cambiaCategoria;
+cambiaCategoria();
 
 const salvata = +localStorage.getItem(CHIAVE_SOGLIA);
 $('soglia').value = salvata >= 5 && salvata <= 50 ? salvata : SOGLIA_PREDEFINITA;
@@ -206,29 +238,29 @@ mostraSoglia();
 $('soglia').oninput = () => { mostraSoglia(); localStorage.setItem(CHIAVE_SOGLIA, $('soglia').value); };
 
 function mostra(r) {
-  // Il classificatore restituisce tutte le 521 classi: le prime 5 per l'elenco, gli insetti cercati ovunque
+  // Il classificatore restituisce tutte le 521 classi: le prime 5 per l'elenco, quelle della categoria ovunque
   const tutte = [...(r?.[0]?.classifications?.[0]?.categories || [])].sort((a, b) => b.score - a.score);
   const cats = tutte.slice(0, 5);
-  const avvisoInsetti = $('avvisoInsetti').checked, soglia = $('soglia').value / 100;
-  const insetto = c => avvisoInsetti &&INSETTI.includes(c.categoryName) && c.score >= soglia;
+  const cat = categoria(), attivo = $('avvisoCategoria').checked, soglia = $('soglia').value / 100;
+  const rilevato = c => attivo && cat.classi.includes(c.categoryName) && c.score >= soglia;
   $('classi').replaceChildren(...cats.map((c, i) => {
     const li = document.createElement('li');
     li.textContent = `${c.categoryName} — ${(c.score * 100).toFixed(0)}%`;
-    li.className = insetto(c) ? 'insetto' : i ? '' : 'top';
+    li.className = rilevato(c) ? 'rilevato' : i ? '' : 'top';
     return li;
   }));
-  // Insetto più probabile dell'ultimo secondo, anche se sotto soglia
-  const piuAlto = tutte.find(c => INSETTI.includes(c.categoryName));
-  $('insettiOra').textContent = piuAlto
-    ? `Insetti nell'ultimo secondo: ${(piuAlto.score * 100).toFixed(0)}% (${piuAlto.categoryName})`
-    : "Insetti nell'ultimo secondo: 0%";
-  const trovato = !!piuAlto && insetto(piuAlto);
-  $('insettiOra').classList.toggle('insetto', trovato);
+  // Classe della categoria più probabile nell'ultimo secondo, anche se sotto soglia
+  const piuAlto = tutte.find(c => cat.classi.includes(c.categoryName));
+  $('categoriaOra').textContent = piuAlto
+    ? `${cat.nome} nell'ultimo secondo: ${(piuAlto.score * 100).toFixed(0)}% (${piuAlto.categoryName})`
+    : `${cat.nome} nell'ultimo secondo: 0%`;
+  const trovato = !!piuAlto && rilevato(piuAlto);
+  $('categoriaOra').classList.toggle('rilevato', trovato);
   $('cardClassi').classList.toggle('allerta', trovato);
   // Al massimo un avviso ogni 4 secondi, per non lampeggiare e vibrare di continuo
   if (trovato && Date.now() - ultimaVibrazione > 4000) {
     ultimaVibrazione = Date.now();
-    avviso(`Insetti!\n${(piuAlto.score * 100).toFixed(0)}% ${piuAlto.categoryName}`, [200, 100, 200]);
+    avviso(`${cat.nome}!\n${(piuAlto.score * 100).toFixed(0)}% ${piuAlto.categoryName}`, [200, 100, 200]);
   }
 }
 
