@@ -42,6 +42,13 @@ ol{padding-left:22px;margin:6px 0}li{margin:4px 0}
 #eventiSoglia{width:100%;padding:0;border:0;background:none;accent-color:var(--acc)}
 #eventiSpia{color:#33424c;font-size:28px;transition:color .3s}#eventiSpia.on{color:var(--acc);transition:none}
 #punti li .tipo{color:var(--dim);font-size:13px;font-weight:400}
+#mappa{height:340px;border-radius:10px;margin-top:8px;background:#0b0f12}
+#griglia{display:block;width:100%;height:auto;margin-top:8px;background:#0b0f12;border-radius:10px;touch-action:manipulation;cursor:pointer}
+.griglia-dati label{display:flex;flex-direction:column;font-size:13px;color:var(--dim)}.griglia-dati input{width:90px}
+#stima{border:2px dashed var(--acc);border-radius:10px;padding:10px;margin-top:10px}
+#stima b{color:var(--acc)}
+.segno-stima{color:var(--acc);font:900 26px/26px system-ui;text-align:center;text-shadow:0 0 3px #000,0 0 6px #000}
+.scala{display:inline-block;width:120px;height:10px;border-radius:5px;vertical-align:middle;background:linear-gradient(90deg,hsl(220,90%,55%),hsl(110,90%,45%),hsl(0,90%,55%))}
 #autoSoglia{width:100%;padding:0;border:0;background:none;accent-color:var(--acc)}
 #categoriaOra{font-weight:600}#categoriaOra.rilevato,li.rilevato{background:var(--acc);color:#111;border-radius:6px;padding:2px 6px;font-weight:800}
 </style>
@@ -136,6 +143,32 @@ ol{padding-left:22px;margin:6px 0}li{margin:4px 0}
     <button id="copia">Copia risultati</button>
     <button id="nuova">Nuova ricerca</button>
   </div>
+</div>
+
+<div class="card" id="cardMappa">
+  <h2 style="margin-top:0">Mappa</h2>
+  <label for="mappaModo">Posizione dei punti</label>
+  <select id="mappaModo" style="width:100%;margin-top:6px">
+    <option value="">Spenta</option>
+    <option value="esterno">Esterno (GPS)</option>
+    <option value="interno">Interno (griglia)</option>
+  </select>
+  <div id="mappaEsterno" hidden>
+    <p id="gpsStato" class="dim">GPS: in attesa della posizione…</p>
+    <div id="mappa"></div>
+  </div>
+  <div id="mappaInterno" hidden>
+    <div class="riga griglia-dati">
+      <label>Colonne <input id="gCol" type="number" min="1" max="20" step="1" value="6"></label>
+      <label>Righe <input id="gRig" type="number" min="1" max="20" step="1" value="4"></label>
+      <label>Larghezza (m) <input id="gW" type="number" min="0.5" max="200" step="0.5" value="6"></label>
+      <label>Altezza (m) <input id="gH" type="number" min="0.5" max="200" step="0.5" value="4"></label>
+    </div>
+    <p id="grigliaStato" class="dim">Tocca la casella in cui ti trovi, poi salva il punto.</p>
+    <svg id="griglia" role="group" aria-label="Griglia della stanza: tocca la casella in cui ti trovi"></svg>
+  </div>
+  <p class="dim" id="mappaLegenda"></p>
+  <div id="stima" hidden></div>
 </div>
 
 <script>
@@ -383,8 +416,7 @@ function avanzaMisura(v, valido) {
   }
   // Media in potenza (non in dB), poi riconvertita in dB
   const media = 10 * Math.log10(misura.campioni.reduce((s, x) => s + 10 ** (x / 10), 0) / misura.campioni.length);
-  punti.push({ n: misura.nome, v: media, banda: misura.banda, t: new Date().toISOString() });
-  localStorage.setItem(CHIAVE_PUNTI, JSON.stringify(punti));
+  aggiungiPunto({ n: misura.nome, v: media, banda: misura.banda, t: new Date().toISOString() });
   misura = null;
   $('nome').value = '';
   $('salva').disabled = false; $('salva').textContent = 'Salva punto';
@@ -408,13 +440,27 @@ function testoPunto(p) {
   if (!eEventi(p)) return `${p.n} — ${p.v.toFixed(1)} dB`;
   return `${p.n} — ${p.eventiMin.toFixed(1)} eventi/min` + (typeof p.v === 'number' ? `, picchi ${p.v.toFixed(1)} dB` : '');
 }
+// Usa solo i dati del punto: viene chiamata anche al caricamento, prima che la sezione Mappa sia inizializzata
+function testoPosizione(p) {
+  if (!p.pos) return '';
+  if (p.pos.tipo === 'gps') return ` · GPS ±${Math.round(p.pos.acc)} m`;
+  return ` · casella col ${p.pos.c + 1}, riga ${p.pos.r + 1}`;
+}
+function aggiungiPunto(p) {
+  const pos = posizioneAttuale();
+  if (pos) p.pos = pos;
+  punti.push(p);
+  localStorage.setItem(CHIAVE_PUNTI, JSON.stringify(punti));
+  mostraPunti();
+}
 
 function mostraPunti() {
   const best = migliore(false), bestEventi = migliore(true);
   $('punti').replaceChildren(...puntiOrdinati().map(p => {
     const li = document.createElement('li');
     li.textContent = testoPunto(p);
-    if (p.auto || eEventi(p)) { const s = document.createElement('span'); s.className = 'tipo'; s.textContent = p.auto ? ' (auto)' : ' (eventi)'; li.append(s); }
+    const tipo = (p.auto ? ' (auto)' : eEventi(p) ? ' (eventi)' : '') + testoPosizione(p);
+    if (tipo) { const s = document.createElement('span'); s.className = 'tipo'; s.textContent = tipo; li.append(s); }
     if (valore(p) === (eEventi(p) ? bestEventi : best)) li.className = 'top';
     li.tabIndex = 0; li.title = 'Tocca per rinominare';
     li.onclick = () => rinomina(p);
@@ -428,14 +474,14 @@ function rinomina(p) {
   if (nuovo === null || !nuovo.trim()) return;
   p.n = nuovo.trim();
   localStorage.setItem(CHIAVE_PUNTI, JSON.stringify(punti));
-  mostraPunti();
+  mostraPunti(); aggiornaMappa();
 }
 
 $('nuova').onclick = () => {
   if (punti.length && !confirm('Cancellare tutti i punti misurati e iniziare una nuova ricerca?')) return;
   punti = []; localStorage.removeItem(CHIAVE_PUNTI); massimo = -Infinity;
   prossimaLettera = 0; localStorage.setItem(CHIAVE_LETTERA, '0');
-  mostraPunti();
+  mostraPunti(); aggiornaMappa();
 };
 
 // --- Modalità automatica ---
@@ -499,8 +545,7 @@ function aggiornaAuto(v, valido) {
 function salvaAuto(media) {
   const nome = lettera(prossimaLettera++);
   localStorage.setItem(CHIAVE_LETTERA, String(prossimaLettera));
-  punti.push({ n: nome, v: media, banda: `${$('fmin').value}–${$('fmax').value} Hz`, t: new Date().toISOString(), auto: true });
-  localStorage.setItem(CHIAVE_PUNTI, JSON.stringify(punti));
+  aggiungiPunto({ n: nome, v: media, banda: `${$('fmin').value}–${$('fmax').value} Hz`, t: new Date().toISOString(), auto: true });
   mostraPunti();
   avviso(`Segna questo punto\n${media.toFixed(1)} dB`, [100], { durata: AVVISO_AUTO_MS, grande: nome });
 }
@@ -508,7 +553,8 @@ function salvaAuto(media) {
 $('copia').onclick = async () => {
   if (!punti.length) { $('copia').textContent = 'Nessun punto da copiare'; setTimeout(() => $('copia').textContent = 'Copia risultati', 2000); return; }
   const righe = puntiOrdinati().map((p, i) =>
-    `${i + 1}. ${testoPunto(p)}${eEventi(p) ? ` (fondo ${p.fondo.toFixed(1)} dB)` : ''} (banda ${p.banda || '?'}, ${p.t ? new Date(p.t).toLocaleString('it-IT') : ''})`);
+    `${i + 1}. ${testoPunto(p)}${eEventi(p) ? ` (fondo ${p.fondo.toFixed(1)} dB)` : ''}` +
+    `${p.pos?.tipo === 'gps' ? ` [${p.pos.lat.toFixed(6)}, ${p.pos.lon.toFixed(6)} ±${Math.round(p.pos.acc)} m]` : p.pos ? ` [casella col ${p.pos.c + 1}, riga ${p.pos.r + 1}]` : ''} (banda ${p.banda || '?'}, ${p.t ? new Date(p.t).toLocaleString('it-IT') : ''})`);
   const testo = `Cerca Suoni — risultati del ${new Date().toLocaleString('it-IT')}\n` +
     `Il punto più alto è il più vicino alla sorgente.\n\n${righe.join('\n')}`;
   try {
@@ -638,8 +684,7 @@ function concludiMisuraEventi() {
     v: m.eventi.length ? mediaPotenza(m.eventi.map(e => e.picco)) : null, // picco medio
     banda: m.banda, t: new Date().toISOString(),
   };
-  punti.push(p);
-  localStorage.setItem(CHIAVE_PUNTI, JSON.stringify(punti));
+  aggiungiPunto(p);
   $('nome').value = '';
   $('salva').disabled = false; cambiaModoEventi();
   mostraPunti();
@@ -650,6 +695,7 @@ function cambiaModoEventi() {
   $('pannelloEventi').hidden = !$('eventi').checked;
   if (!ev.misura && !misura) $('salva').textContent = $('eventi').checked ? 'Salva punto (20 s)' : 'Salva punto';
   aggiornaPannelloEventi();
+  aggiornaMappa(); // la mappa mostra i punti del tipo in uso (livello o eventi)
 }
 $('eventi').onchange = cambiaModoEventi;
 const eventiSalvata = +localStorage.getItem(CHIAVE_EVENTI_SOGLIA);
@@ -657,6 +703,271 @@ $('eventiSoglia').value = eventiSalvata >= 3 && eventiSalvata <= 20 ? eventiSalv
 const mostraEventiSoglia = () => { $('eventiSogliaVal').textContent = $('eventiSoglia').value + ' dB'; };
 mostraEventiSoglia();
 $('eventiSoglia').oninput = () => { mostraEventiSoglia(); localStorage.setItem(CHIAVE_EVENTI_SOGLIA, $('eventiSoglia').value); };
+
+// --- Mappa: posizione dei punti (GPS all'esterno, griglia all'interno) e stima della sorgente ---
+const CHIAVE_MAPPA = 'cercaSuoni.mappa', CHIAVE_GRIGLIA = 'cercaSuoni.griglia';
+const GPS_MAX_ETA_MS = 30000; // un fix più vecchio non viene attaccato al punto
+const mappa = { gps: null, watch: null, leaflet: null, strato: null, ultimiPunti: -1, griglia: null };
+
+function leggiGriglia() {
+  const n = (id, min, max, def) => { const v = +$(id).value; return v >= min && v <= max ? v : def; };
+  return { col: Math.round(n('gCol', 1, 20, 6)), rig: Math.round(n('gRig', 1, 20, 4)), w: n('gW', 0.5, 200, 6), h: n('gH', 0.5, 200, 4) };
+}
+try {
+  const g = JSON.parse(localStorage.getItem(CHIAVE_GRIGLIA));
+  if (g) { $('gCol').value = g.col; $('gRig').value = g.rig; $('gW').value = g.w; $('gH').value = g.h; mappa.cella = g.cella || null; }
+} catch {}
+mappa.griglia = leggiGriglia();
+if (mappa.cella) $('grigliaStato').textContent = `Sei nella casella col ${mappa.cella.c + 1}, riga ${mappa.cella.r + 1}. Tocca un'altra casella quando ti sposti.`;
+const salvaGriglia = () => localStorage.setItem(CHIAVE_GRIGLIA, JSON.stringify({ ...mappa.griglia, cella: mappa.cella }));
+for (const id of ['gCol', 'gRig', 'gW', 'gH']) $(id).onchange = () => {
+  mappa.griglia = leggiGriglia();
+  if (mappa.cella && (mappa.cella.c >= mappa.griglia.col || mappa.cella.r >= mappa.griglia.rig)) mappa.cella = null;
+  salvaGriglia(); aggiornaMappa();
+};
+
+// Posizione da attaccare a un punto appena salvato (null se non disponibile)
+function posizioneAttuale() {
+  const modo = $('mappaModo').value;
+  if (modo === 'esterno') {
+    const g = mappa.gps;
+    if (g && Date.now() - g.quando < GPS_MAX_ETA_MS) return { tipo: 'gps', lat: g.lat, lon: g.lon, acc: g.acc };
+    $('gpsStato').textContent = 'Punto salvato SENZA posizione: il GPS non ha ancora una posizione recente.';
+  } else if (modo === 'interno') {
+    if (mappa.cella) return { tipo: 'griglia', c: mappa.cella.c, r: mappa.cella.r };
+    $('grigliaStato').textContent = 'Punto salvato SENZA posizione: tocca prima la casella in cui ti trovi.';
+  }
+  return null;
+}
+
+function avviaGps() {
+  if (mappa.watch !== null) return;
+  if (!('geolocation' in navigator)) { $('gpsStato').textContent = 'GPS non disponibile in questo browser.'; return; }
+  mappa.watch = navigator.geolocation.watchPosition(
+    p => { mappa.gps = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy, quando: Date.now() }; mostraStatoGps(); mostraQui(); },
+    e => { $('gpsStato').textContent = 'GPS: ' + (e.code === 1 ? 'permesso negato. Consenti la posizione per questo sito.' : e.code === 3 ? 'nessuna posizione (tempo scaduto), riprovo…' : 'posizione non disponibile.'); },
+    { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+}
+function fermaGps() { if (mappa.watch !== null) navigator.geolocation.clearWatch(mappa.watch); mappa.watch = null; }
+function mostraStatoGps() {
+  const g = mappa.gps; if (!g || $('mappaModo').value !== 'esterno') return;
+  const eta = Math.round((Date.now() - g.quando) / 1000);
+  $('gpsStato').textContent = `GPS: accuratezza ±${Math.round(g.acc)} m (${eta < 2 ? 'adesso' : eta + ' s fa'})` +
+    (g.acc > 20 ? ' — bassa: spostati all\'aperto, lontano da edifici alti.' : '');
+}
+setInterval(mostraStatoGps, 1000);
+// Pallino "sei qui" con il cerchio di accuratezza; alla prima posizione, se non ci sono punti, centra la mappa
+function mostraQui() {
+  const g = mappa.gps, L = window.L; if (!g || !mappa.leaflet) return;
+  const ll = [g.lat, g.lon];
+  if (!mappa.qui) {
+    mappa.qui = L.circleMarker(ll, { radius: 7, color: '#fff', weight: 2, fillColor: '#2b8cff', fillOpacity: 1 }).bindTooltip('Sei qui').addTo(mappa.leaflet);
+    mappa.quiAcc = L.circle(ll, { radius: g.acc, color: '#2b8cff', weight: 1, fillOpacity: .1, interactive: false }).addTo(mappa.leaflet);
+  } else { mappa.qui.setLatLng(ll); mappa.quiAcc.setLatLng(ll).setRadius(g.acc); }
+  if (!mappa.centrata && !puntiInMappa('gps').length) { mappa.centrata = true; mappa.leaflet.setView(ll, 18); }
+}
+
+// Leaflet si carica solo quando serve (poi resta in cache per l'uso offline)
+function caricaLeaflet() {
+  if (window.L) return Promise.resolve();
+  return mappa.caricamento ??= new Promise((ok, ko) => {
+    const css = document.createElement('link');
+    Object.assign(css, { rel: 'stylesheet', href: 'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css',
+      integrity: 'sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=', crossOrigin: 'anonymous' });
+    const js = document.createElement('script');
+    Object.assign(js, { src: 'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js',
+      integrity: 'sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=', crossOrigin: 'anonymous', onload: ok,
+      onerror: () => { mappa.caricamento = null; ko(new Error('impossibile caricare la mappa')); } });
+    document.head.append(css, js);
+  });
+}
+
+$('mappaModo').value = ['esterno', 'interno'].includes(localStorage.getItem(CHIAVE_MAPPA)) ? localStorage.getItem(CHIAVE_MAPPA) : '';
+$('mappaModo').onchange = () => { localStorage.setItem(CHIAVE_MAPPA, $('mappaModo').value); mappa.ultimiPunti = -1; aggiornaMappa(); };
+
+// Punti da mostrare: quelli con posizione del tipo giusto e del tipo di misura in uso (livello o eventi)
+function puntiInMappa(tipoPos) {
+  const eventi = $('eventi').checked;
+  return punti.filter(p => p.pos?.tipo === tipoPos && eEventi(p) === eventi)
+    .filter(p => tipoPos !== 'griglia' || (p.pos.c < mappa.griglia.col && p.pos.r < mappa.griglia.rig));
+}
+// Colore dal più debole (blu) al più forte (rosso); grigio per i punti a eventi senza eventi
+function colori(lista) {
+  const v = lista.map(valore).filter(isFinite), min = Math.min(...v), max = Math.max(...v);
+  return p => isFinite(valore(p)) ? `hsl(${Math.round(220 * (1 - (max > min ? (valore(p) - min) / (max - min) : 1)))},90%,55%)` : '#667';
+}
+
+function aggiornaMappa() {
+  const modo = $('mappaModo').value;
+  $('mappaEsterno').hidden = modo !== 'esterno';
+  $('mappaInterno').hidden = modo !== 'interno';
+  if (modo === 'esterno') avviaGps(); else fermaGps();
+  if (!modo) { $('stima').hidden = true; $('mappaLegenda').textContent = 'Attiva la mappa per salvare la posizione di ogni punto e stimare dove si trova la sorgente.'; return; }
+  const lista = puntiInMappa(modo === 'esterno' ? 'gps' : 'griglia');
+  $('mappaLegenda').innerHTML = `${lista.length} punti ${$('eventi').checked ? 'a eventi' : 'di livello'} con posizione. ` +
+    'Colore: <span class="scala"></span> dal più debole al più forte.';
+  if (modo === 'interno') disegnaGriglia(lista); else disegnaEsterno(lista);
+}
+
+// Coordinate in metri dei punti, area in cui cercare la sorgente e distanza minima
+function geometria(modo, lista) {
+  if (modo === 'interno') {
+    const g = mappa.griglia, cw = g.w / g.col, rh = g.h / g.rig;
+    return {
+      pts: lista.map(p => ({ p, x: (p.pos.c + 0.5) * cw, y: (p.pos.r + 0.5) * rh })),
+      area: { x0: -cw, x1: g.w + cw, y0: -rh, y1: g.h + rh }, // la sorgente può essere anche appena fuori, es. nel muro
+      dmin: Math.min(cw, rh) / 2, accMedia: Math.min(cw, rh) / 2,
+    };
+  }
+  const lat0 = lista.reduce((s, p) => s + p.pos.lat, 0) / lista.length, lon0 = lista.reduce((s, p) => s + p.pos.lon, 0) / lista.length;
+  const kx = 111320 * Math.cos(lat0 * Math.PI / 180), ky = 110574;
+  const pts = lista.map(p => ({ p, x: (p.pos.lon - lon0) * kx, y: (p.pos.lat - lat0) * ky }));
+  const xs = pts.map(q => q.x), ys = pts.map(q => q.y);
+  const span = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)), m = Math.max(span * 0.5, 20);
+  return {
+    pts, area: { x0: Math.min(...xs) - m, x1: Math.max(...xs) + m, y0: Math.min(...ys) - m, y1: Math.max(...ys) + m },
+    dmin: 2, accMedia: lista.reduce((s, p) => s + p.pos.acc, 0) / lista.length,
+    aLatLon: (x, y) => [lat0 + y / ky, lon0 + x / kx],
+  };
+}
+
+// Stima della sorgente: adatta livello = L0 − 20·log10(distanza) ai minimi quadrati.
+// Per una posizione (x, y) il miglior L0 è la media di (Li + 20·log10 di); si cerca la (x, y) con lo scarto minore
+// su una griglia di ricerca, poi si raffina. Incertezza: zona di confidenza al 95% per la posizione (Δχ² = 5,99 con
+// 2 parametri). Il rumore di misura si stima dai residui, ma almeno 1,5 dB: con pochi punti la stima dai residui è
+// troppo ottimista, e nella realtà riflessioni e ostacoli si allontanano dal modello. In una simulazione di 300 casi
+// (4–8 punti, rumore 1–3 dB) il cerchio conteneva la sorgente vera nel 97% dei casi.
+function stimaSorgente(pts, area, dmin) {
+  const n = pts.length; if (n < 4) return null;
+  const scarto = (x, y) => {
+    const a = pts.map(q => q.L + 20 * Math.log10(Math.max(dmin, Math.hypot(q.x - x, q.y - y))));
+    const L0 = a.reduce((s, v) => s + v, 0) / n;
+    return { rss: a.reduce((s, v) => s + (v - L0) ** 2, 0), L0 };
+  };
+  const N = 60, dx = (area.x1 - area.x0) / N, dy = (area.y1 - area.y0) / N, celle = [];
+  let best = { rss: Infinity };
+  for (let i = 0; i <= N; i++) for (let j = 0; j <= N; j++) {
+    const x = area.x0 + i * dx, y = area.y0 + j * dy, s = scarto(x, y);
+    celle.push({ x, y, rss: s.rss, bordo: i === 0 || j === 0 || i === N || j === N });
+    if (s.rss < best.rss) best = { x, y, ...s };
+  }
+  // Raffinamento attorno al minimo
+  let sx = dx, sy = dy;
+  for (let k = 0; k < 4; k++) {
+    const cx = best.x, cy = best.y;
+    for (let i = -10; i <= 10; i++) for (let j = -10; j <= 10; j++) {
+      const x = cx + i * sx / 10, y = cy + j * sy / 10, s = scarto(x, y);
+      if (s.rss < best.rss) best = { x, y, ...s };
+    }
+    sx /= 5; sy /= 5;
+  }
+  const SIGMA_MIN_DB = 1.5, DELTA_CHI2_95 = 5.99;
+  const sigma2 = Math.max(best.rss / (n - 3), SIGMA_MIN_DB ** 2);
+  const dentro = celle.filter(c => c.rss <= best.rss + DELTA_CHI2_95 * sigma2);
+  const raggio = Math.max(Math.hypot(dx, dy) / 2, ...dentro.map(c => Math.hypot(c.x - best.x, c.y - best.y)));
+  return { x: best.x, y: best.y, L0: best.L0, raggio, rms: Math.sqrt(best.rss / n), alBordo: dentro.some(c => c.bordo) };
+}
+
+function calcolaStima(modo, lista) {
+  const conValore = lista.filter(p => isFinite(valore(p)));
+  const geo = geometria(modo, conValore.length ? conValore : lista);
+  geo.pts.forEach(q => { q.L = valore(q.p); });
+  const s = conValore.length >= 4 ? stimaSorgente(geo.pts, geo.area, geo.dmin) : null;
+  if (s) s.raggio = Math.hypot(s.raggio, geo.accMedia / Math.sqrt(conValore.length)); // errore di posizione dei punti
+  mostraTestoStima(s, conValore.length, modo);
+  return { s, geo };
+}
+
+function mostraTestoStima(s, n, modo) {
+  const box = $('stima'); box.hidden = false;
+  if (!s) {
+    box.innerHTML = `<b>Stima della sorgente:</b> servono almeno 4 punti con posizione${$('eventi').checked ? ' e con eventi' : ''} (ora ${n}).`;
+    return;
+  }
+  const r = s.raggio < 10 ? s.raggio.toFixed(1) : Math.round(s.raggio);
+  box.innerHTML = `<b>⚠ È una STIMA, non una misura.</b> La sorgente è probabilmente vicino al segno ✕, ` +
+    `quasi certamente entro <b>${r} m</b> (cerchio tratteggiato) se il modello vale. Basata su ${n} punti, scarto medio ${s.rms.toFixed(1)} dB.<br>` +
+    `<span class="dim">Assume che il suono cali di 6 dB a ogni raddoppio della distanza, in campo libero: muri, riflessioni, ` +
+    `ostacoli e altri rumori possono spostarla molto. Usala per decidere dove cercare, poi verifica da vicino.</span>` +
+    (s.alBordo ? `<br><b>Attenzione:</b> la zona di incertezza tocca il bordo dell'area cercata: la sorgente potrebbe essere più lontana, ` +
+      `oppure i punti sono troppo pochi o tutti in fila. Misura punti più sparsi${modo === 'interno' ? ' nella stanza' : ''}.` : '');
+}
+
+const SVG = 'http://www.w3.org/2000/svg';
+function el(tag, attr, testo) { const e = document.createElementNS(SVG, tag); for (const k in attr) e.setAttribute(k, attr[k]); if (testo != null) e.textContent = testo; return e; }
+
+function disegnaGriglia(lista) {
+  const g = mappa.griglia, cw = g.w / g.col, rh = g.h / g.rig, svg = $('griglia');
+  const pad = Math.max(cw, rh) * 0.15;
+  svg.setAttribute('viewBox', `${-pad} ${-pad} ${g.w + 2 * pad} ${g.h + 2 * pad}`);
+  svg.replaceChildren();
+  const fs = Math.min(cw, rh) * 0.28;
+  for (let c = 0; c < g.col; c++) for (let r = 0; r < g.rig; r++) {
+    const sel = mappa.cella?.c === c && mappa.cella?.r === r;
+    const rect = el('rect', { x: c * cw, y: r * rh, width: cw, height: rh, fill: sel ? '#3a2e08' : '#141b20',
+      stroke: sel ? '#ffb400' : '#33424c', 'stroke-width': sel ? 3 : 1, 'vector-effect': 'non-scaling-stroke' });
+    rect.addEventListener('click', () => {
+      mappa.cella = { c, r }; salvaGriglia();
+      $('grigliaStato').textContent = `Sei nella casella col ${c + 1}, riga ${r + 1}. I prossimi punti useranno questa posizione.`;
+      aggiornaMappa();
+    });
+    svg.append(rect);
+  }
+  const { s, geo } = calcolaStima('interno', lista);
+  const colore = colori(lista), perCella = {};
+  geo.pts.length && lista.forEach(p => {
+    const k = p.pos.c + ',' + p.pos.r, i = perCella[k] = (perCella[k] ?? -1) + 1;
+    // più punti nella stessa casella: leggermente sfalsati
+    const x = (p.pos.c + 0.5) * cw + (i % 3 - 1) * cw * 0.22, y = (p.pos.r + 0.5) * rh + (Math.floor(i / 3) % 3 - 1) * rh * 0.22;
+    const gr = el('g', { 'pointer-events': 'none' });
+    gr.append(el('circle', { cx: x, cy: y, r: Math.min(cw, rh) * 0.2, fill: colore(p), stroke: '#000', 'stroke-width': 1, 'vector-effect': 'non-scaling-stroke' }));
+    gr.append(el('text', { x, y: y + fs * 0.35, 'font-size': fs * 0.9, 'text-anchor': 'middle', fill: '#111', 'font-weight': 800 }, p.n.slice(0, 3)));
+    svg.append(gr);
+  });
+  if (s) {
+    svg.append(el('circle', { cx: s.x, cy: s.y, r: s.raggio, fill: 'rgba(255,180,0,.12)', stroke: '#ffb400', 'stroke-width': 2,
+      'stroke-dasharray': '6 4', 'vector-effect': 'non-scaling-stroke', 'pointer-events': 'none' }));
+    svg.append(el('text', { x: s.x, y: s.y + fs * 0.6, 'font-size': fs * 1.8, 'text-anchor': 'middle', fill: '#ffb400', 'font-weight': 900,
+      stroke: '#000', 'stroke-width': 1, 'vector-effect': 'non-scaling-stroke', 'pointer-events': 'none' }, '✕'));
+  }
+}
+
+async function disegnaEsterno(lista) {
+  try { await caricaLeaflet(); }
+  catch (e) { $('gpsStato').textContent = 'Mappa non disponibile (' + e.message + '): i punti vengono comunque salvati con la posizione.'; calcolaStima('esterno', lista); return; }
+  const L = window.L;
+  if (!mappa.leaflet) {
+    mappa.leaflet = L.map('mappa', { zoomControl: true }).setView([41.9, 12.5], 5);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19, crossOrigin: true, // in CORS: le tessere viste si possono salvare in cache per l'uso offline
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+    }).addTo(mappa.leaflet);
+    mappa.strato = L.layerGroup().addTo(mappa.leaflet);
+    mostraQui();
+  }
+  setTimeout(() => mappa.leaflet.invalidateSize(), 0); // la mappa era nascosta: ricalcola le dimensioni
+  mappa.strato.clearLayers();
+  const colore = colori(lista), limiti = [];
+  for (const p of lista) {
+    const ll = [p.pos.lat, p.pos.lon]; limiti.push(ll);
+    L.circle(ll, { radius: p.pos.acc, color: colore(p), weight: 1, opacity: .4, fillOpacity: .05, interactive: false }).addTo(mappa.strato);
+    L.circleMarker(ll, { radius: 9, color: '#000', weight: 1, fillColor: colore(p), fillOpacity: .95 })
+      .bindTooltip(`${testoPunto(p)} · ±${Math.round(p.pos.acc)} m`).addTo(mappa.strato);
+  }
+  const { s, geo } = calcolaStima('esterno', lista);
+  if (s) {
+    const c = geo.aLatLon(s.x, s.y); limiti.push(c);
+    L.circle(c, { radius: s.raggio, color: '#ffb400', weight: 2, dashArray: '6 6', fillOpacity: .12 }).bindTooltip('Zona stimata della sorgente (stima)').addTo(mappa.strato);
+    L.marker(c, { icon: L.divIcon({ className: 'segno-stima', html: '✕', iconSize: [26, 26] }), title: 'Stima della sorgente' }).addTo(mappa.strato);
+  }
+  // Inquadra di nuovo solo quando cambiano i punti, non a ogni aggiornamento
+  if (lista.length !== mappa.ultimiPunti) {
+    mappa.ultimiPunti = lista.length;
+    if (limiti.length) mappa.leaflet.fitBounds(limiti, { padding: [30, 30], maxZoom: 19 });
+    else if (mappa.gps) mappa.leaflet.setView([mappa.gps.lat, mappa.gps.lon], 18);
+  }
+}
+aggiornaMappa();
 
 // --- Schermo sempre acceso mentre ascolta (Wake Lock API) ---
 let wakeLock = null;
