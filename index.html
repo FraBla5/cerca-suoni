@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cerca Suoni</title>
+<style>
+:root{--bg:#0f1418;--card:#1a2228;--ink:#eef2f4;--dim:#9aa7b0;--acc:#ffb400;--ok:#2ecc71}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif;padding:16px;max-width:700px;margin-inline:auto}
+h1{margin:0 0 4px;font-size:28px}h2{font-size:19px;margin:24px 0 8px}
+p{margin:4px 0}.dim{color:var(--dim);font-size:14px}
+button,select,input{font:inherit;font-size:16px;min-height:44px;border-radius:10px;border:1px solid #33424c;background:var(--card);color:var(--ink);padding:8px 12px}
+button{cursor:pointer}#avvia{width:100%;background:var(--acc);color:#111;font-weight:700;border:0;margin:12px 0}
+.riga{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.riga input{width:110px}
+.card{background:var(--card);border-radius:14px;padding:14px;margin-top:12px}
+#db{font-size:64px;font-weight:800;line-height:1}
+.barra{height:22px;background:#0b0f12;border-radius:11px;overflow:hidden;margin-top:8px}
+#riemp{height:100%;width:0;background:linear-gradient(90deg,var(--ok),var(--acc),#e74c3c);transition:width .1s}
+canvas{width:100%;height:160px;background:#000;border-radius:10px;display:block;margin-top:12px}
+ol{padding-left:22px;margin:6px 0}li{margin:4px 0}
+.top{color:var(--acc);font-weight:700}
+</style>
+</head>
+<body>
+<h1>Cerca Suoni</h1>
+<p class="dim" id="stato">Premi Avvia e consenti l'uso del microfono.</p>
+<button id="avvia">Avvia</button>
+
+<div class="card">
+  <label for="preset">Cosa stai cercando?</label>
+  <select id="preset" style="width:100%;margin-top:6px">
+    <option value="200,500">Api / ronzio (200–500 Hz)</option>
+    <option value="50,300">Motori, pompe, vibrazioni (50–300 Hz)</option>
+    <option value="1000,4000">Gocciolamento, acqua (1–4 kHz)</option>
+    <option value="2000,8000">Scricchiolii, crepe (2–8 kHz)</option>
+    <option value="20,20000">Tutto lo spettro</option>
+  </select>
+  <div class="riga" style="margin-top:8px">
+    <span class="dim">Banda Hz</span>
+    <input id="fmin" type="number" value="200" aria-label="Frequenza minima">
+    <input id="fmax" type="number" value="500" aria-label="Frequenza massima">
+  </div>
+</div>
+
+<div class="card">
+  <p class="dim">Livello nella banda (più alto = più vicino)</p>
+  <div><span id="db">--</span> <span class="dim">dB</span></div>
+  <div class="barra"><div id="riemp"></div></div>
+  <div class="riga" style="margin-top:10px">
+    <span>Massimo: <b id="max">--</b> dB</span>
+    <button id="azzera">Azzera massimo</button>
+  </div>
+  <canvas id="spettro"></canvas>
+  <p class="dim">Spettrogramma 0–8 kHz: in basso i suoni gravi, in alto gli acuti.</p>
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0">Che suono è?</h2>
+  <ol id="classi"><li class="dim">In attesa…</li></ol>
+  <p class="dim">Riconoscimento con YAMNet (nomi in inglese, es. "Bee, wasp, etc.", "Drip", "Creak").</p>
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0">Punti misurati</h2>
+  <div class="riga">
+    <input id="nome" placeholder="es. muro cucina, in alto" style="flex:1;width:auto">
+    <button id="salva">Salva punto</button>
+  </div>
+  <ol id="punti"></ol>
+  <p class="dim">Misura nello stesso modo in più punti: il più alto è la zona più vicina alla sorgente.</p>
+</div>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+let ctx, an, fbuf, bbuf, livello = null, massimo = -Infinity, punti = [], classificatore = null;
+
+$('preset').onchange = () => { const [a,b] = $('preset').value.split(','); $('fmin').value = a; $('fmax').value = b; massimo = -Infinity; };
+$('azzera').onclick = () => { massimo = -Infinity; };
+
+$('avvia').onclick = async () => {
+  if (ctx) return;
+  try {
+    // Disattiviamo i filtri automatici: falserebbero la misura del volume
+    const stream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+    ctx = new AudioContext();
+    const src = ctx.createMediaStreamSource(stream);
+    an = ctx.createAnalyser(); an.fftSize = 4096; an.smoothingTimeConstant = 0.5;
+    src.connect(an);
+    fbuf = new Float32Array(an.frequencyBinCount); bbuf = new Uint8Array(an.frequencyBinCount);
+    $('avvia').textContent = 'In ascolto'; $('stato').textContent = 'Microfono attivo. Muovi lentamente il telefono.';
+    disegna();
+    avviaClassificatore(src);
+  } catch (e) { $('stato').textContent = 'Errore microfono: ' + e.message; }
+};
+
+function livelloBanda() {
+  an.getFloatFrequencyData(fbuf);
+  const hz = ctx.sampleRate / an.fftSize;
+  const i0 = Math.max(1, Math.floor(+$('fmin').value / hz)), i1 = Math.min(fbuf.length - 1, Math.ceil(+$('fmax').value / hz));
+  let e = 0; for (let i = i0; i <= i1; i++) e += 10 ** (fbuf[i] / 10);
+  return 10 * Math.log10(e + 1e-12) + 100; // +100 per avere numeri positivi
+}
+
+const cv = $('spettro'), g = cv.getContext('2d');
+function disegna() {
+  const v = livelloBanda();
+  livello = livello === null ? v : livello * 0.8 + v * 0.2;
+  if (livello > massimo) massimo = livello;
+  $('db').textContent = livello.toFixed(1); $('max').textContent = massimo.toFixed(1);
+  $('riemp').style.width = Math.max(0, Math.min(100, (livello - 20) * 1.25)) + '%';
+  // spettrogramma che scorre
+  if (cv.width !== cv.clientWidth) { cv.width = cv.clientWidth; cv.height = cv.clientHeight; }
+  g.drawImage(cv, -2, 0);
+  an.getByteFrequencyData(bbuf);
+  const nb = Math.floor(8000 / (ctx.sampleRate / an.fftSize));
+  for (let y = 0; y < cv.height; y++) {
+    const b = bbuf[Math.floor((1 - y / cv.height) * nb)];
+    g.fillStyle = `hsl(${240 - b}, 90%, ${b / 2.8}%)`; g.fillRect(cv.width - 2, y, 2, 1);
+  }
+  requestAnimationFrame(disegna);
+}
+
+async function avviaClassificatore(src) {
+  try {
+    $('classi').innerHTML = '<li class="dim">Carico il modello (solo la prima volta)…</li>';
+    const { AudioClassifier, FilesetResolver } = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-audio@0.10.14');
+    const files = await FilesetResolver.forAudioTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-audio@0.10.14/wasm');
+    classificatore = await AudioClassifier.createFromOptions(files, { baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/audio_classifier/yamnet/float32/1/yamnet.tflite' }, maxResults: 5 });
+    const buf = new Float32Array(ctx.sampleRate); let pos = 0; // 1 secondo di audio
+    const proc = ctx.createScriptProcessor(4096, 1, 1), muto = ctx.createGain(); muto.gain.value = 0;
+    src.connect(proc); proc.connect(muto); muto.connect(ctx.destination);
+    proc.onaudioprocess = ev => {
+      const d = ev.inputBuffer.getChannelData(0);
+      for (let i = 0; i < d.length && pos < buf.length; i++) buf[pos++] = d[i];
+      if (pos >= buf.length) { pos = 0; mostra(classificatore.classify(buf, ctx.sampleRate)); }
+    };
+  } catch (e) { $('classi').innerHTML = '<li class="dim">Riconoscimento non disponibile: ' + e.message + '</li>'; }
+}
+
+function mostra(r) {
+  const cats = r?.[0]?.classifications?.[0]?.categories || [];
+  $('classi').innerHTML = cats.slice(0, 5).map((c, i) =>
+    `<li class="${i ? '' : 'top'}">${c.categoryName} — ${(c.score * 100).toFixed(0)}%</li>`).join('');
+}
+
+$('salva').onclick = () => {
+  if (livello === null) return;
+  const n = $('nome').value.trim() || 'Punto ' + (punti.length + 1);
+  punti.push({ n, v: livello }); $('nome').value = '';
+  const best = Math.max(...punti.map(p => p.v));
+  $('punti').innerHTML = [...punti].sort((a, b) => b.v - a.v).map(p =>
+    `<li class="${p.v === best ? 'top' : ''}">${p.n.replace(/[&<>"']/g, '')} — ${p.v.toFixed(1)} dB</li>`).join('');
+};
+}
+</script>
+</body>
+</html>
